@@ -13,6 +13,5 @@ ifeq (release,$(firstword $(MAKECMDGOALS)))
   RELEASE_PART := $(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))
   $(eval $(RELEASE_PART):;@:)
 endif
-release: export SKIP_GLOBAL_INSTALL := 1
 release:
 	$(KIT)/release.sh $(RELEASE_PART)
