@@ -1,4 +1,4 @@
 [tools]
-apm = "0.35"
+apm = "0.39"
 lefthook = "2"
 "github:max-sixty/worktrunk" = "0.81"
