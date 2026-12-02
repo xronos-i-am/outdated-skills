@@ -25,7 +25,33 @@ The `SessionStart` hook runs `COLUMNS=250 apm outdated` in the session directory
 
 ### Access to gitlab
 
-`apm` checks `gitlab` dependencies over `https`, even if `apm.yml` records a `git@…` address. If git cannot log in to gitlab over https, the dependency is shown as `unknown` rather than outdated. For the check to work, set up https login for the host:
+Installation follows the transport recorded in `apm.yml`: `git@…` and `ssh://…` go over SSH, where an SSH key is enough; `https://…` goes over HTTPS, where credentials are required.
+
+The `apm outdated` check that the hook runs works differently: it requests gitlab dependency versions over HTTPS even when `apm.yml` records a `git@…` address, because the lock file does not store the transport. Without HTTPS login the dependency is shown as `unknown` rather than outdated; the hook passes only `outdated` rows to the agent, so it will not report an unknown dependency.
+
+If gitlab access is set up over SSH only, tell `apm` about it:
+
+```bash
+apm config set prefer-ssh true
+```
+
+The hook reads the same configuration, so `apm outdated` requests versions of dependencies without an explicit scheme over SSH; explicit `https://…` URLs stay on HTTPS. For one session `export APM_GIT_PROTOCOL=ssh` is enough.
+
+For HTTPS, `apm` tries `GITLAB_APM_PAT`, then `GITLAB_TOKEN`, then the git credential helper. A self-managed gitlab other than `gitlab.com` must be declared in `GITLAB_HOST` or `APM_GITLAB_HOSTS`; otherwise the host is treated as generic and gitlab tokens are not applied to it. `type: gitlab` in `apm.yml` selects API routing only and does not declare the host.
+
+A token in the environment, with no git config changes:
+
+```bash
+export GITLAB_APM_PAT=<token with read_repository scope>
+```
+
+`apm auth` can fetch the token and print the export line:
+
+```bash
+eval "$(apm auth <host> --export)"
+```
+
+Or keep signing in through an existing `glab` login:
 
 ```bash
 glab auth login --hostname <host>
