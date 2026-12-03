@@ -8,6 +8,13 @@ SCRIPT_PATH = REPO_ROOT / "skills" / "setup-outdated-skills" / "scripts" / "inst
 CHECK_SCRIPT = REPO_ROOT / ".apm" / "hooks" / "check-outdated.sh"
 
 
+def _seed_apm_package(project: Path) -> Path:
+    check = project / "apm_modules" / "xronos-i-am" / "outdated-skills" / ".apm" / "hooks" / "check-outdated.sh"
+    check.parent.mkdir(parents=True, exist_ok=True)
+    check.write_text(CHECK_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    return check
+
+
 def _run_install_hooks(
     project: Path,
     *extra_args: str,
@@ -48,8 +55,6 @@ def test_install_hooks_reports_start_errors_as_json(tmp_path: Path) -> None:
         "--target",
         "agy",
         "--project",
-        "--check-script",
-        str(tmp_path / "nope.sh"),
         "--format",
         "json",
     )
@@ -61,7 +66,7 @@ def test_install_hooks_reports_start_errors_as_json(tmp_path: Path) -> None:
 
 def test_install_hooks_dry_run_refuses_a_broken_hooks_file(tmp_path: Path) -> None:
     project = tmp_path / "proj"
-    project.mkdir()
+    _seed_apm_package(project)
     config = project / ".codex" / "hooks.json"
     config.parent.mkdir(parents=True)
     config.write_text("{not json", encoding="utf-8")
@@ -71,15 +76,13 @@ def test_install_hooks_dry_run_refuses_a_broken_hooks_file(tmp_path: Path) -> No
         "--target",
         "codex",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--dry-run",
         "--format",
         "json",
     )
     assert res.returncode != 0
     assert config.read_text(encoding="utf-8") == "{not json"
-    assert not (project / ".agents" / "hooks" / "outdated-skills" / "codex-hook.py").exists()
+    assert not (project / ".agents" / "hooks" / "outdated-skills").exists()
 
 
 def test_install_hooks_refuses_claude_and_gemini_targets(tmp_path: Path) -> None:
@@ -95,15 +98,13 @@ def test_install_hooks_refuses_claude_and_gemini_targets(tmp_path: Path) -> None
 
 def test_install_hooks_all_installs_all_native_targets(tmp_path: Path) -> None:
     project = tmp_path / "proj"
-    project.mkdir()
+    _seed_apm_package(project)
 
     res = _run_install_hooks(
         project,
         "--target",
         "all",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--format",
         "json",
     )
@@ -115,19 +116,18 @@ def test_install_hooks_all_installs_all_native_targets(tmp_path: Path) -> None:
     assert (project / ".opencode" / "plugins" / "outdated-skills.ts").is_file()
     assert (project / ".cursor" / "hooks.json").is_file()
     assert (project / ".codex" / "hooks.json").is_file()
+    assert not (project / ".agents" / "hooks" / "outdated-skills").exists()
 
 
 def test_install_hooks_is_idempotent_and_dry_run_writes_nothing(tmp_path: Path) -> None:
     project = tmp_path / "proj"
-    project.mkdir()
+    _seed_apm_package(project)
 
     dry = _run_install_hooks(
         project,
         "--target",
         "agy",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--dry-run",
         "--format",
         "json",
@@ -141,8 +141,6 @@ def test_install_hooks_is_idempotent_and_dry_run_writes_nothing(tmp_path: Path) 
         "--target",
         "agy",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--format",
         "json",
     )
@@ -154,8 +152,6 @@ def test_install_hooks_is_idempotent_and_dry_run_writes_nothing(tmp_path: Path) 
         "--target",
         "agy",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--format",
         "json",
     )
@@ -164,17 +160,15 @@ def test_install_hooks_is_idempotent_and_dry_run_writes_nothing(tmp_path: Path) 
     assert len(json.loads(hooks_before)["outdated-skills"]["SessionStart"]) == 1
 
 
-def test_install_hooks_agy_project_writes_hooks_json_and_shared_adapter(tmp_path: Path) -> None:
+def test_install_hooks_agy_project_points_to_apm_module_without_copying(tmp_path: Path) -> None:
     project = tmp_path / "proj"
-    project.mkdir()
+    _seed_apm_package(project)
 
     res = _run_install_hooks(
         project,
         "--target",
         "agy",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--format",
         "json",
     )
@@ -184,24 +178,19 @@ def test_install_hooks_agy_project_writes_hooks_json_and_shared_adapter(tmp_path
 
     hooks = json.loads((project / ".agents" / "hooks.json").read_text(encoding="utf-8"))
     command = hooks["outdated-skills"]["SessionStart"][0]["command"]
-    assert "agy-hook.py" in command
-    runtime = project / ".agents" / "hooks" / "outdated-skills"
-    assert (runtime / "agy-hook.py").is_file()
-    assert (runtime / "hook_adapter.py").is_file()
-    assert (runtime / "check-outdated.sh").is_file()
+    assert "apm_modules/xronos-i-am/outdated-skills/skills/setup-outdated-skills/scripts/agy-hook.py" in command
+    assert not (project / ".agents" / "hooks" / "outdated-skills").exists()
 
 
-def test_install_hooks_opencode_project_writes_managed_plugin(tmp_path: Path) -> None:
+def test_install_hooks_opencode_project_points_to_apm_module_check_script(tmp_path: Path) -> None:
     project = tmp_path / "proj"
-    project.mkdir()
+    _seed_apm_package(project)
 
     res = _run_install_hooks(
         project,
         "--target",
         "opencode",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--format",
         "json",
     )
@@ -213,7 +202,8 @@ def test_install_hooks_opencode_project_writes_managed_plugin(tmp_path: Path) ->
     text = plugin.read_text(encoding="utf-8")
     assert "managed by outdated-skills" in text
     assert "__OUTDATED_SKILLS_CHECK__" not in text
-    assert ".agents/hooks/outdated-skills/check-outdated.sh" in text
+    assert "apm_modules/xronos-i-am/outdated-skills/.apm/hooks/check-outdated.sh" in text
+    assert not (project / ".agents" / "hooks" / "outdated-skills").exists()
     # opencode 2 ignores the V1 named export, so the plugin must keep the V2 shape.
     assert "export default Plugin.define({" in text
     assert 'id: "outdated-skills"' in text
@@ -231,8 +221,6 @@ def test_install_hooks_global_uses_user_directories(tmp_path: Path) -> None:
         "--target",
         "agy,opencode",
         "--global",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--format",
         "json",
         home=home,
@@ -251,7 +239,7 @@ def test_install_hooks_global_uses_user_directories(tmp_path: Path) -> None:
 
 def test_install_hooks_refuses_to_overwrite_a_foreign_opencode_plugin(tmp_path: Path) -> None:
     project = tmp_path / "proj"
-    project.mkdir()
+    _seed_apm_package(project)
     plugin = project / ".opencode" / "plugins" / "outdated-skills.ts"
     plugin.parent.mkdir(parents=True)
     plugin.write_text("// my own plugin\n", encoding="utf-8")
@@ -261,8 +249,6 @@ def test_install_hooks_refuses_to_overwrite_a_foreign_opencode_plugin(tmp_path: 
         "--target",
         "opencode",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--format",
         "json",
     )
@@ -276,8 +262,6 @@ def test_install_hooks_refuses_to_overwrite_a_foreign_opencode_plugin(tmp_path: 
         "--target",
         "opencode",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--force",
         "--format",
         "json",
@@ -288,7 +272,7 @@ def test_install_hooks_refuses_to_overwrite_a_foreign_opencode_plugin(tmp_path: 
 
 def test_install_hooks_refuses_a_broken_hooks_file_without_force(tmp_path: Path) -> None:
     project = tmp_path / "proj"
-    project.mkdir()
+    _seed_apm_package(project)
     config = project / ".cursor" / "hooks.json"
     config.parent.mkdir(parents=True)
     config.write_text("{not json", encoding="utf-8")
@@ -298,22 +282,18 @@ def test_install_hooks_refuses_a_broken_hooks_file_without_force(tmp_path: Path)
         "--target",
         "cursor",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--format",
         "json",
     )
     assert res.returncode != 0
     assert config.read_text(encoding="utf-8") == "{not json"
-    assert not (project / ".agents" / "hooks" / "outdated-skills" / "cursor-hook.py").exists()
+    assert not (project / ".agents" / "hooks" / "outdated-skills").exists()
 
     forced = _run_install_hooks(
         project,
         "--target",
         "cursor",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--force",
         "--format",
         "json",
@@ -324,6 +304,7 @@ def test_install_hooks_refuses_a_broken_hooks_file_without_force(tmp_path: Path)
 
 def test_install_hooks_cursor_project_preserves_existing_hooks(tmp_path: Path) -> None:
     project = tmp_path / "proj"
+    _seed_apm_package(project)
     cursor_hooks = project / ".cursor" / "hooks.json"
     cursor_hooks.parent.mkdir(parents=True)
     cursor_hooks.write_text(
@@ -344,8 +325,6 @@ def test_install_hooks_cursor_project_preserves_existing_hooks(tmp_path: Path) -
         "--target",
         "cursor",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--format",
         "json",
     )
@@ -359,8 +338,6 @@ def test_install_hooks_cursor_project_preserves_existing_hooks(tmp_path: Path) -
         "--target",
         "cursor",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--format",
         "json",
     )
@@ -371,12 +348,13 @@ def test_install_hooks_cursor_project_preserves_existing_hooks(tmp_path: Path) -
     session_entries = data["hooks"]["sessionStart"]
     assert len(session_entries) == 2
     assert session_entries[0] == {"command": "./my-custom-hook.sh"}
-    assert "cursor-hook.py" in session_entries[1]["command"]
-    assert (project / ".agents" / "hooks" / "outdated-skills" / "cursor-hook.py").is_file()
+    assert "apm_modules/xronos-i-am/outdated-skills/skills/setup-outdated-skills/scripts/cursor-hook.py" in session_entries[1]["command"]
+    assert not (project / ".agents" / "hooks" / "outdated-skills").exists()
 
 
 def test_install_hooks_codex_project_preserves_existing_hooks(tmp_path: Path) -> None:
     project = tmp_path / "proj"
+    _seed_apm_package(project)
     codex_hooks = project / ".codex" / "hooks.json"
     codex_hooks.parent.mkdir(parents=True)
     codex_hooks.write_text(
@@ -397,8 +375,6 @@ def test_install_hooks_codex_project_preserves_existing_hooks(tmp_path: Path) ->
         "--target",
         "codex",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--format",
         "json",
     )
@@ -411,8 +387,6 @@ def test_install_hooks_codex_project_preserves_existing_hooks(tmp_path: Path) ->
         "--target",
         "codex",
         "--project",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--format",
         "json",
     )
@@ -421,8 +395,8 @@ def test_install_hooks_codex_project_preserves_existing_hooks(tmp_path: Path) ->
     groups = data["hooks"]["SessionStart"]
     assert len(groups) == 2
     assert groups[0]["hooks"][0]["command"] == "./custom.sh"
-    assert "codex-hook.py" in groups[1]["hooks"][0]["command"]
-    assert (project / ".agents" / "hooks" / "outdated-skills" / "codex-hook.py").is_file()
+    assert "apm_modules/xronos-i-am/outdated-skills/skills/setup-outdated-skills/scripts/codex-hook.py" in groups[1]["hooks"][0]["command"]
+    assert not (project / ".agents" / "hooks" / "outdated-skills").exists()
 
 
 def test_install_hooks_global_cursor_and_codex_use_home_dirs(tmp_path: Path) -> None:
@@ -436,8 +410,6 @@ def test_install_hooks_global_cursor_and_codex_use_home_dirs(tmp_path: Path) -> 
         "--target",
         "cursor,codex",
         "--global",
-        "--check-script",
-        str(CHECK_SCRIPT),
         "--format",
         "json",
         home=home,
@@ -451,3 +423,38 @@ def test_install_hooks_global_cursor_and_codex_use_home_dirs(tmp_path: Path) -> 
     assert (home / ".codex" / "hooks.json").is_file()
     assert (home / ".local" / "share" / "outdated-skills" / "cursor-hook.py").is_file()
     assert (home / ".local" / "share" / "outdated-skills" / "codex-hook.py").is_file()
+
+
+def test_install_hooks_project_cleans_only_legacy_python_adapters(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    _seed_apm_package(project)
+    legacy_dir = project / ".agents" / "hooks" / "outdated-skills"
+    legacy_dir.mkdir(parents=True)
+    for name in ("hook_adapter.py", "agy-hook.py", "cursor-hook.py", "codex-hook.py"):
+        (legacy_dir / name).write_text("# legacy\n", encoding="utf-8")
+    (legacy_dir / "check-outdated.sh").write_text("# apm-owned\n", encoding="utf-8")
+    (legacy_dir / "outdated-deps.sh").write_text("# apm-owned\n", encoding="utf-8")
+
+    res = _run_install_hooks(project, "--target", "agy", "--project", "--format", "json")
+    assert res.returncode == 0, res.stderr + res.stdout
+
+    for name in ("hook_adapter.py", "agy-hook.py", "cursor-hook.py", "codex-hook.py"):
+        assert not (legacy_dir / name).exists()
+    assert (legacy_dir / "check-outdated.sh").is_file()
+    assert (legacy_dir / "outdated-deps.sh").is_file()
+
+
+def test_install_hooks_self_repo_uses_repo_relative_paths_and_no_commit_advice(tmp_path: Path) -> None:
+    project = tmp_path / "self-repo"
+    check = project / ".apm" / "hooks" / "check-outdated.sh"
+    check.parent.mkdir(parents=True)
+    check.write_text(CHECK_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+
+    res = _run_install_hooks(project, "--target", "agy,opencode", "--project")
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "commit" not in res.stdout.lower()
+
+    hooks = json.loads((project / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+    assert "skills/setup-outdated-skills/scripts/agy-hook.py" in hooks["outdated-skills"]["SessionStart"][0]["command"]
+    plugin_text = (project / ".opencode" / "plugins" / "outdated-skills.ts").read_text(encoding="utf-8")
+    assert '".apm/hooks/check-outdated.sh"' in plugin_text

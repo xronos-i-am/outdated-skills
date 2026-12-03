@@ -27,18 +27,11 @@ PLUGIN_MARKER = "managed by outdated-skills"
 TARGETS = ("agy", "opencode", "cursor", "codex")
 CHECK_PLACEHOLDER = "__OUTDATED_SKILLS_CHECK__"
 SHARED_ADAPTER = "hook_adapter.py"
-
-AGY_PROJECT_COMMAND = (
-    'python3 "$(git rev-parse --show-toplevel 2>/dev/null || printf %s "$PWD")"'
-    '/.agents/hooks/outdated-skills/agy-hook.py'
-)
-CURSOR_PROJECT_COMMAND = (
-    'python3 "$(git rev-parse --show-toplevel 2>/dev/null || printf %s "$PWD")"'
-    '/.agents/hooks/outdated-skills/cursor-hook.py'
-)
-CODEX_PROJECT_COMMAND = (
-    'python3 "$(git rev-parse --show-toplevel 2>/dev/null || printf %s "$PWD")"'
-    '/.agents/hooks/outdated-skills/codex-hook.py'
+LEGACY_PROJECT_ADAPTERS = (
+    SHARED_ADAPTER,
+    "agy-hook.py",
+    "cursor-hook.py",
+    "codex-hook.py",
 )
 
 
@@ -96,16 +89,16 @@ def detect_targets() -> list[str]:
     return found
 
 
-def find_check_script(project_dir: Path, explicit: str | None = None) -> Path | None:
-    """Resolve check-outdated.sh from the explicit flag or the predictable package paths."""
-    if explicit:
-        path = Path(explicit).expanduser()
-        return path.resolve() if path.is_file() else None
-
+def find_check_script(project_dir: Path, scope: str) -> Path | None:
+    """Resolve check-outdated.sh from the predictable package paths."""
     candidates = [
         project_dir / ".apm" / "hooks" / "check-outdated.sh",
         project_dir / "apm_modules" / "xronos-i-am" / "outdated-skills" / ".apm" / "hooks" / "check-outdated.sh",
     ]
+    if scope == "global":
+        here = Path(__file__).resolve()
+        if len(here.parents) >= 4:
+            candidates.append(here.parents[3] / ".apm" / "hooks" / "check-outdated.sh")
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -124,10 +117,33 @@ def project_root(path: Path) -> Path:
     return path
 
 
-def runtime_dir(scope: str, project_dir: Path) -> Path:
-    if scope == "project":
-        return project_dir / ".agents" / "hooks" / "outdated-skills"
+def runtime_dir() -> Path:
     return _xdg_data_home() / "outdated-skills"
+
+
+def _project_check_relpath(project_dir: Path, check_script: Path) -> str:
+    return check_script.resolve().relative_to(project_dir.resolve()).as_posix()
+
+
+def _project_adapter_command(project_dir: Path, check_script: Path, adapter: str) -> str:
+    pkg_root = check_script.resolve().parents[2]
+    rel = (pkg_root / "skills" / "setup-outdated-skills" / "scripts" / adapter).relative_to(
+        project_dir.resolve()
+    ).as_posix()
+    return f'python3 "$(git rev-parse --show-toplevel 2>/dev/null || printf %s "$PWD")"/{rel}'
+
+
+def cleanup_legacy_project_adapters(project_dir: Path, *, dry_run: bool) -> None:
+    """Remove previously copied Python adapters from .agents/hooks/outdated-skills/."""
+    if dry_run:
+        return
+    legacy_dir = project_dir / ".agents" / "hooks" / "outdated-skills"
+    if not legacy_dir.is_dir():
+        return
+    for name in LEGACY_PROJECT_ADAPTERS:
+        candidate = legacy_dir / name
+        if candidate.is_file():
+            candidate.unlink()
 
 
 def _same_file(source: Path, target: Path) -> bool:
@@ -138,15 +154,13 @@ def _same_file(source: Path, target: Path) -> bool:
 
 
 def copy_runtime(
-    scope: str,
-    project_dir: Path,
     check_script: Path,
     dry_run: bool,
     *,
     adapters: tuple[str, ...] = (),
 ) -> list[str]:
-    """Copy check-outdated.sh, the shared adapter and the requested thin entry points."""
-    runtime = runtime_dir(scope, project_dir)
+    """Copy check-outdated.sh, the shared adapter and the requested thin entry points for --global."""
+    runtime = runtime_dir()
     here = Path(__file__).resolve().parent
     sources: list[tuple[Path, str]] = [(check_script, "check-outdated.sh")]
     sources.append((here / SHARED_ADAPTER, SHARED_ADAPTER))
@@ -195,16 +209,20 @@ def install_agy(
     dry_run: bool,
     force: bool,
 ) -> dict[str, Any]:
-    runtime = runtime_dir(scope, project_dir)
     config = project_dir / ".agents" / "hooks.json" if scope == "project" else _home() / ".gemini" / "config" / "hooks.json"
-    command = AGY_PROJECT_COMMAND if scope == "project" else f"python3 {shlex.quote(str(runtime / 'agy-hook.py'))}"
+    if scope == "project":
+        command = _project_adapter_command(project_dir, check_script, "agy-hook.py")
+    else:
+        command = f"python3 {shlex.quote(str(runtime_dir() / 'agy-hook.py'))}"
     entry = {"SessionStart": [{"type": "command", "command": command, "timeout": 90}]}
     data = _read_json_object(config, label="hooks file", force=force)
     data[HOOK_NAME] = entry
 
-    files = copy_runtime(scope, project_dir, check_script, dry_run, adapters=("agy-hook.py",))
+    files = copy_runtime(check_script, dry_run, adapters=("agy-hook.py",)) if scope == "global" else []
     files.append(str(config))
     if not dry_run:
+        if scope == "project":
+            cleanup_legacy_project_adapters(project_dir, dry_run=dry_run)
         _write_json(config, data)
 
     return {
@@ -227,10 +245,10 @@ def install_opencode(
 ) -> dict[str, Any]:
     if scope == "project":
         plugin = project_dir / ".opencode" / "plugins" / "outdated-skills.ts"
-        check_path = ".agents/hooks/outdated-skills/check-outdated.sh"
+        check_path = _project_check_relpath(project_dir, check_script)
     else:
         plugin = _xdg_config_home() / "opencode" / "plugins" / "outdated-skills.ts"
-        check_path = str(_xdg_data_home() / "outdated-skills" / "check-outdated.sh")
+        check_path = str(runtime_dir() / "check-outdated.sh")
 
     template = (Path(__file__).resolve().parent / "opencode-plugin.ts").read_text(encoding="utf-8")
     content = template.replace(CHECK_PLACEHOLDER, json.dumps(check_path))
@@ -241,9 +259,11 @@ def install_opencode(
                 f"{plugin} already exists and was not created by outdated-skills; remove it or rerun with --force"
             )
 
-    files = copy_runtime(scope, project_dir, check_script, dry_run)
+    files = copy_runtime(check_script, dry_run) if scope == "global" else []
     files.append(str(plugin))
     if not dry_run:
+        if scope == "project":
+            cleanup_legacy_project_adapters(project_dir, dry_run=dry_run)
         plugin.parent.mkdir(parents=True, exist_ok=True)
         plugin.write_text(content, encoding="utf-8")
 
@@ -265,9 +285,11 @@ def install_cursor(
     dry_run: bool,
     force: bool,
 ) -> dict[str, Any]:
-    runtime = runtime_dir(scope, project_dir)
     config = project_dir / ".cursor" / "hooks.json" if scope == "project" else _home() / ".cursor" / "hooks.json"
-    command = CURSOR_PROJECT_COMMAND if scope == "project" else f"python3 {shlex.quote(str(runtime / 'cursor-hook.py'))}"
+    if scope == "project":
+        command = _project_adapter_command(project_dir, check_script, "cursor-hook.py")
+    else:
+        command = f"python3 {shlex.quote(str(runtime_dir() / 'cursor-hook.py'))}"
     data = _read_json_object(config, label="Cursor hooks file", force=force)
     data.setdefault("version", 1)
     hooks = data.get("hooks")
@@ -299,9 +321,11 @@ def install_cursor(
     if not replaced:
         entries.append(new_entry)
 
-    files = copy_runtime(scope, project_dir, check_script, dry_run, adapters=("cursor-hook.py",))
+    files = copy_runtime(check_script, dry_run, adapters=("cursor-hook.py",)) if scope == "global" else []
     files.append(str(config))
     if not dry_run:
+        if scope == "project":
+            cleanup_legacy_project_adapters(project_dir, dry_run=dry_run)
         _write_json(config, data)
 
     return {
@@ -331,9 +355,11 @@ def install_codex(
     dry_run: bool,
     force: bool,
 ) -> dict[str, Any]:
-    runtime = runtime_dir(scope, project_dir)
     config = project_dir / ".codex" / "hooks.json" if scope == "project" else _home() / ".codex" / "hooks.json"
-    command = CODEX_PROJECT_COMMAND if scope == "project" else f"python3 {shlex.quote(str(runtime / 'codex-hook.py'))}"
+    if scope == "project":
+        command = _project_adapter_command(project_dir, check_script, "codex-hook.py")
+    else:
+        command = f"python3 {shlex.quote(str(runtime_dir() / 'codex-hook.py'))}"
     data = _read_json_object(config, label="Codex hooks file", force=force)
     hooks = data.get("hooks")
     if hooks is None:
@@ -367,9 +393,11 @@ def install_codex(
     if not replaced:
         entries.append(new_group)
 
-    files = copy_runtime(scope, project_dir, check_script, dry_run, adapters=("codex-hook.py",))
+    files = copy_runtime(check_script, dry_run, adapters=("codex-hook.py",)) if scope == "global" else []
     files.append(str(config))
     if not dry_run:
+        if scope == "project":
+            cleanup_legacy_project_adapters(project_dir, dry_run=dry_run)
         _write_json(config, data)
 
     return {
@@ -415,8 +443,7 @@ def render_text(result: dict[str, Any]) -> str:
         lines.extend(
             [
                 "",
-                "Restart the agent (or start a new session) so the hook or plugin is picked up. "
-                "In a project scope, commit the new files if the team should get the same notifications.",
+                "Restart the agent (or start a new session) so the hook or plugin is picked up.",
             ]
         )
     return "\n".join(lines).rstrip() + "\n"
@@ -486,7 +513,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Install into the project (.agents/hooks.json, .opencode/plugins, .cursor/hooks.json, .codex/hooks.json)",
     )
     parser.add_argument("-d", "--dir", default=".", help="Project directory (default: .)")
-    parser.add_argument("--check-script", help="Explicit path to check-outdated.sh")
     parser.add_argument("--dry-run", action="store_true", help="Show the plan without writing files")
     parser.add_argument("--force", action="store_true", help="Overwrite a foreign plugin or unparsable hook config")
     parser.add_argument("-f", "--format", choices=("text", "json"), default="text")
@@ -501,14 +527,13 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         return _emit_start_error(2, project_dir, scope, str(exc), args.format)
 
-    check_source = find_check_script(project_dir, args.check_script)
+    check_source = find_check_script(project_dir, scope)
     if check_source is None:
         return _emit_start_error(
             1,
             project_dir,
             scope,
-            "check-outdated.sh not found; pass --check-script <path> or "
-            "add xronos-i-am/outdated-skills as a project dependency",
+            "check-outdated.sh not found; add xronos-i-am/outdated-skills as a project dependency and run apm install",
             args.format,
         )
 
@@ -530,7 +555,6 @@ def main(argv: list[str] | None = None) -> int:
 
     notes: list[str] = []
     if scope == "project":
-        notes.append("Project files are meant to be committed so the whole team gets the same notifications.")
         notes.append("agy, cursor, and codex resolve the repository root with git so the hook works from subdirectories.")
         notes.append("Claude Code, Gemini CLI, and GitHub Copilot get their hook from .apm/hooks when outdated-skills is an APM dependency.")
     else:

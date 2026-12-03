@@ -33,8 +33,6 @@ python3 <skill dir>/scripts/install-hooks.py --project --target <targets>
 python3 <skill dir>/scripts/install-hooks.py --global --target <targets>
 ```
 
-If `check-outdated.sh` is not found automatically in `.apm/hooks/` or `apm_modules/xronos-i-am/outdated-skills/.apm/hooks/`, pass `--check-script <path>`.
-
 Tell the user to start a new session so the harness loads the new hook.
 
 ### 3. Troubleshooting

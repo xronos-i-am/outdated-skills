@@ -121,6 +121,9 @@ def test_rule_5_1_install_hooks_configures_agy_cursor_codex_and_copies_shared_ad
     # Given Харнессы agy, cursor и codex в области проекта с существующим чужим хуком
     project = tmp_path / "proj"
     (project / ".agents").mkdir(parents=True)
+    pkg_check = project / "apm_modules" / "xronos-i-am" / "outdated-skills" / ".apm" / "hooks" / "check-outdated.sh"
+    pkg_check.parent.mkdir(parents=True)
+    pkg_check.write_text(CHECK_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
     agy_hooks = project / ".agents" / "hooks.json"
     agy_hooks.write_text(
         json.dumps({"hooks": {"SessionStart": [{"command": "echo foreign-hook"}]}}),
@@ -138,8 +141,6 @@ def test_rule_5_1_install_hooks_configures_agy_cursor_codex_and_copies_shared_ad
             "--project",
             "--target",
             "agy,cursor,codex",
-            "--check-script",
-            str(CHECK_SCRIPT),
             "--format",
             "json",
         ],
@@ -147,16 +148,12 @@ def test_rule_5_1_install_hooks_configures_agy_cursor_codex_and_copies_shared_ad
         capture_output=True,
     )
 
-    # Then харнессы настроены, скопирован общий модуль hook_adapter.py и чужой хук сохранён
+    # Then харнессы настроены на скрипты пакета напрямую, без копирования в .agents/hooks, и чужой хук сохранён
     assert res.returncode == 0, res.stderr + res.stdout
-    runtime_dir = project / ".agents" / "hooks" / "outdated-skills"
-    assert (runtime_dir / "hook_adapter.py").is_file()
-    assert (runtime_dir / "agy-hook.py").is_file()
-    assert (runtime_dir / "cursor-hook.py").is_file()
-    assert (runtime_dir / "codex-hook.py").is_file()
-    assert (runtime_dir / "check-outdated.sh").is_file()
-    assert (project / ".cursor" / "hooks.json").is_file()
-    assert (project / ".codex" / "hooks.json").is_file()
+    assert not (project / ".agents" / "hooks" / "outdated-skills").exists()
+    assert "apm_modules/xronos-i-am/outdated-skills/skills/setup-outdated-skills/scripts/agy-hook.py" in agy_hooks.read_text(encoding="utf-8")
+    assert "apm_modules/xronos-i-am/outdated-skills/skills/setup-outdated-skills/scripts/cursor-hook.py" in (project / ".cursor" / "hooks.json").read_text(encoding="utf-8")
+    assert "apm_modules/xronos-i-am/outdated-skills/skills/setup-outdated-skills/scripts/codex-hook.py" in (project / ".codex" / "hooks.json").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("_tag", ["[RULE-5.2]"])
@@ -181,8 +178,6 @@ def test_rule_5_2_install_hooks_opencode_uses_unified_check_output_without_tsv(
             "--global",
             "--target",
             "opencode",
-            "--check-script",
-            str(CHECK_SCRIPT),
             "--format",
             "json",
         ],

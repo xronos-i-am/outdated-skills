@@ -171,6 +171,9 @@ def test_install_hooks_uses_the_repository_root_from_a_subdirectory(tmp_path: Pa
     }
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, env=env, check=True)
     (repo / "apm.yml").write_text("name: demo\nversion: 0.1.0\n", encoding="utf-8")
+    check = repo / "apm_modules" / "xronos-i-am" / "outdated-skills" / ".apm" / "hooks" / "check-outdated.sh"
+    check.parent.mkdir(parents=True)
+    check.write_text(CHECK_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
 
     res = subprocess.run(
         [
@@ -181,8 +184,6 @@ def test_install_hooks_uses_the_repository_root_from_a_subdirectory(tmp_path: Pa
             "--target",
             "opencode",
             "--project",
-            "--check-script",
-            str(CHECK_SCRIPT),
             "--format",
             "json",
         ],
@@ -193,7 +194,25 @@ def test_install_hooks_uses_the_repository_root_from_a_subdirectory(tmp_path: Pa
     payload = json.loads(res.stdout)
     assert payload["project_dir"] == str(repo)
     assert (repo / ".opencode" / "plugins" / "outdated-skills.ts").is_file()
-    assert (repo / ".agents" / "hooks" / "outdated-skills" / "check-outdated.sh").is_file()
+    assert not (repo / ".agents" / "hooks" / "outdated-skills").exists()
+
+
+def test_agy_hook_resolves_check_script_from_package_root(tmp_path: Path) -> None:
+    pkg = tmp_path / "apm_modules" / "xronos-i-am" / "outdated-skills"
+    scripts = pkg / "skills" / "setup-outdated-skills" / "scripts"
+    scripts.mkdir(parents=True)
+    adapter = scripts / "agy-hook.py"
+    adapter.write_text(AGY_HOOK.read_text(encoding="utf-8"), encoding="utf-8")
+    (scripts / "hook_adapter.py").write_text(
+        (SKILL_SCRIPTS / "hook_adapter.py").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    notice = "Start your first reply...\n\n❗ outdated-skills: newer versions are available"
+    _make_executable(pkg / ".apm" / "hooks" / "check-outdated.sh", f"#!/usr/bin/env bash\nprintf '%s\\n' '{notice}'\n")
+
+    res = _run_agy_hook(adapter, tmp_path)
+    assert res.returncode == 0, res.stderr
+    payload = json.loads(res.stdout)
+    assert payload["injectSteps"][0]["systemMessage"]["systemMessage"] == notice
 
 
 def test_package_ships_the_hook_that_apm_deploys() -> None:

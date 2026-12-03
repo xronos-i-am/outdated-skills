@@ -73,6 +73,19 @@ def run_check(check_script: Path, workspace_path: Path) -> str | None:
     return notice or None
 
 
+def resolve_check_script(script_file: str | Path) -> Path:
+    """Locate check-outdated.sh next to the adapter (--global) or in the package root (--project)."""
+    here = Path(script_file).resolve().parent
+    sibling = here / "check-outdated.sh"
+    if sibling.is_file():
+        return sibling
+    if len(here.parents) >= 3:
+        package_check = here.parents[2] / ".apm" / "hooks" / "check-outdated.sh"
+        if package_check.is_file():
+            return package_check
+    return sibling
+
+
 def run(
     *,
     workspace_keys: Iterable[str],

@@ -8,12 +8,11 @@ check-outdated.sh unchanged.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
-from hook_adapter import run
+from hook_adapter import resolve_check_script, run
 
-CHECK_SCRIPT = Path(__file__).resolve().parent / "check-outdated.sh"
+CHECK_SCRIPT = resolve_check_script(__file__)
 WORKSPACE_KEYS = ("cwd",)
 
 
