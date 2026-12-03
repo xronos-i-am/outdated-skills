@@ -8,7 +8,7 @@
     {
       "name": "outdated-skills",
       "source": "./",
-      "description": "Session-start hook: tells the agent about outdated dependencies in the project's apm.yml"
+      "description": "Audit changes, diagnose access, safely upgrade apm.yml dependencies, and notify at session start about outdated APM packages"
     }
   ]
 }

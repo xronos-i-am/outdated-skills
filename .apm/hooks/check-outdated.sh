@@ -145,14 +145,26 @@ emit_skip() {
 
 [ -f apm.yml ] || emit_skip "no_apm_yml" "no apm.yml in current directory."
 [ -f apm.lock.yaml ] || emit_skip "no_lockfile" "no apm.lock.yaml, and apm outdated compares versions against it."
-command -v apm >/dev/null 2>&1 || emit_skip "no_apm" "apm is not in PATH."
+
+# Long-lived servers (like opencode) can inherit a stale mise install dir in PATH
+# from whichever directory they started in, so ask mise for the cwd's apm binary.
+apm_bin=$(command -v apm 2>/dev/null) || apm_bin=""
+if command -v mise >/dev/null 2>&1; then
+  case "$apm_bin" in
+    ""|*/mise/installs/*|*/mise/shims/*)
+      mise_apm=$(mise which apm 2>/dev/null) || mise_apm=""
+      [ -n "$mise_apm" ] && apm_bin="$mise_apm"
+      ;;
+  esac
+fi
+[ -n "$apm_bin" ] || emit_skip "no_apm" "apm is not in PATH."
 
 errors=$(mktemp) || emit_skip "mktemp_failed" "could not create a temporary file."
 trap 'rm -f "$errors"' EXIT
 
 # COLUMNS=250: without it apm truncates names in the table to the terminal width.
 # stderr goes to a separate file: its lines must not end up in the table parsing.
-table=$(COLUMNS=250 apm outdated 2>"$errors")
+table=$(COLUMNS=250 "$apm_bin" outdated 2>"$errors")
 rc=$?
 if [ "$rc" -ne 0 ]; then
   err_summary=$(head -n 5 "$errors")
