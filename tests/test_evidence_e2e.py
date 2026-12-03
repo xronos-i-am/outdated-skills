@@ -196,10 +196,10 @@ def test_rule_5_2_install_hooks_opencode_uses_unified_check_output_without_tsv(
 
 
 @pytest.mark.parametrize("_tag", ["[RULE-8.1]"])
-def test_rule_8_1_upgrade_updates_selected_ref_and_runs_apm_install(
+def test_rule_8_1_upgrade_updates_outdated_ref_and_runs_apm_update(
     _tag: str, tmp_path: Path, invariants: InvariantRecorder
 ) -> None:
-    # Given Проект с устаревшей зависимостью и выбранной конкретной зависимостью
+    # Given Проект, где apm outdated сообщает об одной устаревшей зависимости
     project = tmp_path / "proj"
     project.mkdir()
     invariants.upgrade_projects.append(project)
@@ -213,20 +213,31 @@ def test_rule_8_1_upgrade_updates_selected_ref_and_runs_apm_install(
     bin_dir = tmp_path / "bin"
     _make_executable(
         bin_dir / "apm",
-        f"#!/usr/bin/env bash\nif [ \"${{1:-}}\" = \"install\" ]; then touch '{marker}'; exit 0; fi\nexit 1\n",
+        f"""#!/usr/bin/env bash
+if [ "${{1:-}}" = "outdated" ]; then
+  cat <<'OUT'
+| Package | Current | Latest | Status | Source |
+| --- | --- | --- | --- | --- |
+| acme/skill-a | v1.0.0 | v1.1.0 | outdated | git tags |
+OUT
+  exit 0
+fi
+if [ "${{1:-}}" = "update" ]; then touch '{marker}'; exit 0; fi
+exit 1
+""",
     )
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
 
-    # When выполняется Обновление зависимостей для acme/skill-a=v1.1.0
+    # When выполняется Обновление зависимостей
     res = subprocess.run(
-        [str(UPGRADE_SCRIPT), "acme/skill-a=v1.1.0"],
+        [str(UPGRADE_SCRIPT)],
         cwd=project,
         env=env,
         text=True,
         capture_output=True,
     )
 
-    # Then ref выбранной зависимости обновлён, apm install вызван
+    # Then ref устаревшей зависимости обновлён, apm update вызван
     assert res.returncode == 0, res.stderr + res.stdout
     assert "acme/skill-a: v1.0.0 → v1.1.0" in res.stdout
     updated = (project / "apm.yml").read_text(encoding="utf-8")
@@ -239,7 +250,7 @@ def test_rule_8_1_upgrade_updates_selected_ref_and_runs_apm_install(
 def test_rule_11_1_upgrade_returns_error_on_apm_failure_without_rollback(
     _tag: str, tmp_path: Path, invariants: InvariantRecorder
 ) -> None:
-    # Given Проект, где apm install завершается ошибкой
+    # Given Проект, где apm outdated сообщает об устаревшей зависимости, а apm update завершается ошибкой
     project = tmp_path / "proj"
     project.mkdir()
     invariants.upgrade_projects.append(project)
@@ -248,12 +259,26 @@ def test_rule_11_1_upgrade_returns_error_on_apm_failure_without_rollback(
         encoding="utf-8",
     )
     bin_dir = tmp_path / "bin"
-    _make_executable(bin_dir / "apm", "#!/usr/bin/env bash\necho 'fatal: ref not found' >&2\nexit 1\n")
+    _make_executable(
+        bin_dir / "apm",
+        """#!/usr/bin/env bash
+if [ "${1:-}" = "outdated" ]; then
+  cat <<'OUT'
+| Package | Current | Latest | Status | Source |
+| --- | --- | --- | --- | --- |
+| acme/skill-a | v1.0.0 | v9.9.9 | outdated | git tags |
+OUT
+  exit 0
+fi
+echo 'fatal: ref not found' >&2
+exit 1
+""",
+    )
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
 
     # When выполняется Обновление зависимостей
     res = subprocess.run(
-        [str(UPGRADE_SCRIPT), "acme/skill-a=v9.9.9"],
+        [str(UPGRADE_SCRIPT)],
         cwd=project,
         env=env,
         text=True,

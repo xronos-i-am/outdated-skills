@@ -243,7 +243,7 @@ if [ "${1:-}" = "outdated" ]; then
 OUT
   exit 0
 fi
-if [ "${1:-}" = "install" ]; then
+if [ "${1:-}" = "update" ]; then
   exit 0
 fi
 exit 1
@@ -251,9 +251,9 @@ exit 1
     )
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
 
-    # When выполняется Обновление зависимостей с --all-outdated
+    # When выполняется Обновление зависимостей
     res = subprocess.run(
-        [str(UPGRADE_SCRIPT), "--all-outdated"],
+        [str(UPGRADE_SCRIPT)],
         cwd=project,
         env=env,
         text=True,

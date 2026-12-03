@@ -1,6 +1,6 @@
 ---
 name: outdated-skills
-description: "Checks outdated apm.yml dependencies and upgrades selected ref pins with apm install. Use when reviewing updates flagged at session start or upgrading apm.yml packages."
+description: "Checks outdated apm.yml dependencies and upgrades them, refreshing branch pins with apm update. Use when reviewing updates flagged at session start or upgrading apm.yml packages."
 ---
 
 # Outdated Skills
@@ -10,8 +10,8 @@ Check which `apm.yml` dependencies have newer versions and upgrade them without 
 ## Core Principles
 
 - Never modify `apm.yml`, `apm.lock.yaml`, or installed agent directories (`.claude/`, `.agents/`, `.opencode/`) without explicit user confirmation.
-- There is no automatic rollback: if `apm install` fails, report the exit code and the command output, and restore the working tree with `git` if needed.
-- Keep context lean: run the check, report the outdated rows, and upgrade only what the user approved.
+- There is no automatic rollback: if `apm update` fails, report the exit code and the command output, and restore the working tree with `git` if needed.
+- Keep context lean: run the check, report the outdated rows, and upgrade only after the user confirms.
 
 ## Workflow
 
@@ -30,13 +30,17 @@ Route by outcome:
 
 ### 2. Upgrade with Confirmation
 
-Ask the user which packages from Step 1 to upgrade. Then run `upgrade.py` from the project root to update the selected `ref:` values in `apm.yml` and run `apm install`:
+Ask the user for confirmation, then run `upgrade.py` from the project root. It upgrades every direct outdated dependency reported by `apm outdated`:
 
 ```bash
-<skill dir>/scripts/upgrade.py <pkg>=<ref>
-# or all outdated packages at once:
-<skill dir>/scripts/upgrade.py --all-outdated
+<skill dir>/scripts/upgrade.py
 ```
+
+- `git tags` pins are rewritten in `apm.yml` (`ref:` or the `#tag` part of a scalar entry), then resolved with `apm update --yes`.
+- `git branch` pins stay unchanged in `apm.yml`; `apm update --yes` re-resolves them.
+- Transitive dependencies are skipped with their parent package named: they need a new parent release and a parent `ref` bump, not a direct `apm.yml` edit.
+
+Do not edit `apm.yml` by hand around `upgrade.py`.
 
 On failure, report the exit code and command output; the working tree is left for `git`.
 
