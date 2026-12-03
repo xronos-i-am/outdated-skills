@@ -1,78 +1,36 @@
 # outdated-skills
 
-Хук старта сессии и скиллы для уведомления об устаревших зависимостях `apm.yml` и их обновления через `apm` или `make setup`.
+Пакет `outdated-skills` предназначен для уведомления в харнесе об устаревших зависимостях [APM](https://github.com/microsoft/apm) (`apm.yml`).
 
-## Скиллы пакета
+English version: [README.md](README.md)
 
-| Скилл | Что делает |
-| --- | --- |
-| `outdated-skills` | проверяет отставшие зависимости и обновляет выбранные `ref` через `apm` (или `make setup` для `skill-kit`) |
-| `setup-outdated-skills` | ставит уведомления на старте сессии для Antigravity CLI (`agy`), `opencode`, Cursor и OpenAI Codex CLI |
+![Уведомление на старте сессии](docs/screenshot.png)
 
-## Установка в проект
+## Установка
 
-Глобально пакет не ставится — он подключается как проектная зависимость в `apm.yml`:
+1. Установите пакет:
 
-```bash
-apm install xronos-i-am/outdated-skills
-```
+   ```bash
+   apm install xronos-i-am/outdated-skills
+   # Для репозиториев скиллов и пакетов, распространяемых как зависимости:
+   apm install --dev xronos-i-am/outdated-skills
+   ```
 
-В репозиториях самих скиллов и пакетов, которые распространяются как зависимости, ставьте его в `devDependencies`, чтобы он не утекал транзитивно в чужие проекты и глобальный `~/.apm/`:
+2. Запустите скилл `setup-outdated-skills` — он поможет выбрать нужные харнесы (Claude Code, Gemini CLI, Codex CLI, GitHub Copilot, Antigravity CLI, `opencode`, Cursor) и режим установки (проектный или глобальный).
 
-```bash
-apm install --dev xronos-i-am/outdated-skills
-```
+## Как работает?
 
-## Уведомления на старте сессии
+- **На старте сессии** хук асинхронно запускает `apm outdated` и передаёт агенту строки `outdated`, ничего не меняя.
+- **Для проверки и обновления** используйте скилл `outdated-skills` — он покажет устаревшие зависимости и обновит выбранные `ref` в `apm.yml` через `apm install`.
 
-- **Claude Code, Gemini CLI, Codex CLI и GitHub Copilot** получают `SessionStart`-хук автоматически из `.apm/hooks/` при `apm install` (если указаны в `targets`).
-- **Antigravity CLI (`agy`), `opencode`, Cursor** (а также **Codex CLI** при пользовательской установке или без APM) настраиваются скиллом `setup-outdated-skills` — он запускает `scripts/install-hooks.py`.
-- **Проектный режим (`--project`)** — кладёт адаптеры в `.agents/hooks.json`, `.opencode/plugins/outdated-skills.ts`, `.cursor/hooks.json` и `.codex/hooks.json`; так как `apm install` перезаписывает `.opencode/`, плагин стоит коммитить или переустанавливать в `setup`-таргете проекта.
-- **Глобальный режим (`--global`)** — ставит хуки на всю машину в `~/.gemini/config/hooks.json`, `~/.config/opencode/plugins/outdated-skills.ts`, `~/.cursor/hooks.json` и `~/.codex/hooks.json`.
+## Приватные репозитории и GitLab
 
-### Что сообщает хук
+Если зависимость в `apm.yml` находится в приватном репозитории (в том числе GitLab), `apm outdated` без авторизации не сможет проверить её новую версию и покажет статус `unknown` — хук пропустит такую зависимость.
 
-Хук `SessionStart` запускает в каталоге сессии `COLUMNS=250 apm outdated` и передаёт агенту в контекст строки со статусом `outdated`: зависимости `apm.yml`, у которых вышла версия новее записанной.
+Чтобы проверка работала, настройте доступ в самом `apm`:
 
-- Хук только сообщает: `apm.yml`, `apm.lock.yaml` и установку он не меняет, `apm install` не запускает.
-- Без `apm.yml` хук молчит.
-- Без `apm.lock.yaml` сообщает, что проверка не сделана: `apm outdated` сверяет версии с lock-файлом.
-- Если `apm outdated` завершился с ошибкой или в PATH нет `apm`, хук сообщает, что проверка не сделана.
-
-### Доступ к GitLab
-
-Установка идёт по транспорту из `apm.yml`: `git@…` и `ssh://…` — по SSH, достаточно настроенного SSH-ключа; `https://…` — по HTTPS, нужны учётные данные.
-
-Проверка `apm outdated`, которую запускает хук, устроена иначе: версии GitLab-зависимостей она запрашивает по HTTPS, даже когда в `apm.yml` записан `git@…`, потому что lock-файл транспорт не хранит. Без входа по HTTPS такая зависимость показана как `unknown`, а не как отставшая; хук передаёт агенту только строки `outdated`, поэтому неизвестную зависимость он не покажет.
-
-Если вход в GitLab настроен только по SSH, скажите об этом `apm`:
-
-```bash
-apm config set prefer-ssh true
-```
-
-Хук читает ту же конфигурацию, и версии зависимостей без явной схемы `apm outdated` запросит по SSH; явные `https://…` останутся на HTTPS. На одну сессию хватит `export APM_GIT_PROTOCOL=ssh`.
-
-Для входа по HTTPS `apm` берёт учётные данные по очереди: `GITLAB_APM_PAT`, затем `GITLAB_TOKEN`, затем git credential helper. Self-managed GitLab, кроме `gitlab.com`, нужно объявить в `GITLAB_HOST` или `APM_GITLAB_HOSTS`: иначе хост считается обычным и GitLab-токены к нему не применяются. `type: gitlab` в `apm.yml` задаёт только маршрутизацию API, но хост не объявляет.
-
-Токен в окружении, без правки git config:
-
-```bash
-export GITLAB_APM_PAT=<токен со scope read_repository>
-```
-
-Токен можно получить и выставить в окружение через `apm auth`:
-
-```bash
-eval "$(apm auth <хост> --export)"
-```
-
-Либо оставить вход через уже настроенный `glab`:
-
-```bash
-glab auth login --hostname <хост>
-git config --global credential.https://<хост>.helper '!glab auth git-credential'
-```
+- **По SSH** (если вход в GitLab настроен по SSH-ключу): `apm config set prefer-ssh true` — см. [apm config](https://microsoft.github.io/apm/reference/cli/config/).
+- **По HTTPS** (токен или credential helper, включая self-managed GitLab): см. [Authentication](https://microsoft.github.io/apm/getting-started/authentication/) и [apm auth](https://microsoft.github.io/apm/reference/cli/auth/).
 
 ## Лицензия
 

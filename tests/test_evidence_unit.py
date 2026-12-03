@@ -220,7 +220,7 @@ def test_rule_4_3_hook_adapter_emits_error_notice_when_apm_outdated_fails(
 def test_rule_8_2_upgrade_all_outdated_updates_all_refs(
     _tag: str, tmp_path: Path, invariants: InvariantRecorder
 ) -> None:
-    # Given Проект без skill-kit с двумя устаревшими зависимостями
+    # Given Проект с двумя устаревшими зависимостями
     project = tmp_path / "proj"
     project.mkdir()
     invariants.upgrade_projects.append(project)
@@ -253,73 +253,20 @@ exit 1
 
     # When выполняется Обновление зависимостей с --all-outdated
     res = subprocess.run(
-        [str(UPGRADE_SCRIPT), "--dir", str(project), "--all-outdated", "--format", "json"],
+        [str(UPGRADE_SCRIPT), "--all-outdated"],
+        cwd=project,
         env=env,
         text=True,
         capture_output=True,
     )
 
-    # Then обе версии обновлены в apm.yml и статус upgraded
+    # Then обе версии обновлены в apm.yml
     assert res.returncode == 0, res.stderr + res.stdout
-    assert json.loads(res.stdout).get("status") == "upgraded"
+    assert "acme/skill-a: v1.0.0 → v1.2.0" in res.stdout
+    assert "acme/skill-b: v2.0.0 → v2.1.0" in res.stdout
     updated = (project / "apm.yml").read_text(encoding="utf-8")
     assert "ref: v1.2.0" in updated
     assert "ref: v2.1.0" in updated
-
-
-@pytest.mark.parametrize("_tag", ["[RULE-10.1]"])
-def test_rule_10_1_upgrade_dry_run_plans_without_editing_files(
-    _tag: str, tmp_path: Path, invariants: InvariantRecorder
-) -> None:
-    # Given Проект с устаревшей зависимостью и режимом --dry-run
-    project = tmp_path / "proj"
-    project.mkdir()
-    invariants.upgrade_projects.append(project)
-    original_yml = (
-        "name: demo\nversion: 0.1.0\ndependencies:\n  apm:\n    - git: acme/skill-a\n      ref: v1.0.0\n"
-    )
-    (project / "apm.yml").write_text(original_yml, encoding="utf-8")
-
-    # When выполняется Обновление зависимостей в режиме --dry-run
-    res = subprocess.run(
-        [str(UPGRADE_SCRIPT), "--dir", str(project), "-p", "acme/skill-a=v1.1.0", "--dry-run", "--format", "json"],
-        text=True,
-        capture_output=True,
-    )
-
-    # Then возвращается план со статусом dry_run, а apm.yml не изменён
-    assert res.returncode == 0, res.stderr + res.stdout
-    assert json.loads(res.stdout).get("status") == "dry_run"
-    assert (project / "apm.yml").read_text(encoding="utf-8") == original_yml
-
-
-@pytest.mark.parametrize("_tag", ["[RULE-11.2]"])
-def test_rule_11_2_upgrade_skill_kit_propagates_make_setup_error(
-    _tag: str, tmp_path: Path, invariants: InvariantRecorder
-) -> None:
-    # Given Проект с управлением skill-kit, где make setup завершается ошибкой
-    project = tmp_path / "proj"
-    project.mkdir()
-    invariants.upgrade_projects.append(project)
-    (project / "apm.yml").write_text(
-        "name: demo\nversion: 0.1.0\ndependencies:\n  apm:\n    - git: xronos-i-am/skill-kit\n      ref: v0.1.0\n",
-        encoding="utf-8",
-    )
-    (project / "Makefile").write_text("KIT := apm_modules/xronos-i-am/skill-kit/kit\nsetup:\n\t@exit 1\n", encoding="utf-8")
-    bin_dir = tmp_path / "bin"
-    _make_executable(bin_dir / "make", "#!/usr/bin/env bash\necho 'make setup failed' >&2\nexit 2\n")
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
-
-    # When выполняется Обновление зависимостей
-    res = subprocess.run(
-        [str(UPGRADE_SCRIPT), "--dir", str(project), "-p", "xronos-i-am/skill-kit=v0.2.0", "--format", "json"],
-        env=env,
-        text=True,
-        capture_output=True,
-    )
-
-    # Then возвращается ненулевой код без автоматического отката
-    assert res.returncode != 0
 
 
 @pytest.mark.parametrize("_tag", ["[MUT-GIVEN-1.1]"])
@@ -374,23 +321,4 @@ def test_mut_when_8_1_without_upgrade_apm_yml_stays_unchanged(
     _ = project
 
     # Then версия зависимости в apm.yml остаётся прежней
-    assert (project / "apm.yml").read_text(encoding="utf-8") == original
-
-
-@pytest.mark.parametrize("_tag", ["[MUT-WHEN-9.1]"])
-def test_mut_when_9_1_without_upgrade_skill_kit_make_setup_is_not_called(
-    _tag: str, tmp_path: Path
-) -> None:
-    # Given Проект с управлением skill-kit
-    project = tmp_path / "proj"
-    project.mkdir()
-    original = "name: demo\nversion: 0.1.0\ndependencies:\n  apm:\n    - git: xronos-i-am/skill-kit\n      ref: v0.1.0\n"
-    (project / "apm.yml").write_text(original, encoding="utf-8")
-    marker = tmp_path / "make_setup_called"
-
-    # When Обновление зависимостей не выполняется
-    _ = project
-
-    # Then команда make setup не вызывалась и apm.yml не изменён
-    assert not marker.exists()
     assert (project / "apm.yml").read_text(encoding="utf-8") == original

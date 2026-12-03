@@ -204,7 +204,7 @@ def test_rule_5_2_install_hooks_opencode_uses_unified_check_output_without_tsv(
 def test_rule_8_1_upgrade_updates_selected_ref_and_runs_apm_install(
     _tag: str, tmp_path: Path, invariants: InvariantRecorder
 ) -> None:
-    # Given Проект без skill-kit с устаревшей зависимостью и выбранной конкретной зависимостью
+    # Given Проект с устаревшей зависимостью и выбранной конкретной зависимостью
     project = tmp_path / "proj"
     project.mkdir()
     invariants.upgrade_projects.append(project)
@@ -224,66 +224,27 @@ def test_rule_8_1_upgrade_updates_selected_ref_and_runs_apm_install(
 
     # When выполняется Обновление зависимостей для acme/skill-a=v1.1.0
     res = subprocess.run(
-        [str(UPGRADE_SCRIPT), "--dir", str(project), "-p", "acme/skill-a=v1.1.0", "--format", "json"],
+        [str(UPGRADE_SCRIPT), "acme/skill-a=v1.1.0"],
+        cwd=project,
         env=env,
         text=True,
         capture_output=True,
     )
 
-    # Then ref выбранной зависимости обновлён, apm install вызван, статус upgraded
+    # Then ref выбранной зависимости обновлён, apm install вызван
     assert res.returncode == 0, res.stderr + res.stdout
-    payload: dict[str, Any] = json.loads(res.stdout)
-    assert payload.get("status") == "upgraded"
+    assert "acme/skill-a: v1.0.0 → v1.1.0" in res.stdout
     updated = (project / "apm.yml").read_text(encoding="utf-8")
     assert "ref: v1.1.0" in updated
     assert "ref: v2.0.0" in updated
     assert marker.is_file()
 
 
-@pytest.mark.parametrize("_tag", ["[RULE-9.1]"])
-def test_rule_9_1_upgrade_skill_kit_project_runs_make_setup_without_editing_ref(
-    _tag: str, tmp_path: Path, invariants: InvariantRecorder
-) -> None:
-    # Given Проект с управлением skill-kit в Makefile
-    project = tmp_path / "proj"
-    project.mkdir()
-    invariants.upgrade_projects.append(project)
-    original_yml = (
-        "name: demo\nversion: 0.1.0\ndependencies:\n  apm:\n"
-        "    - git: xronos-i-am/skill-kit\n      ref: v0.1.0\n"
-    )
-    (project / "apm.yml").write_text(original_yml, encoding="utf-8")
-    (project / "Makefile").write_text("KIT := apm_modules/xronos-i-am/skill-kit/kit\nsetup:\n\t@echo ok\n", encoding="utf-8")
-    marker = tmp_path / "make_setup_called"
-    bin_dir = tmp_path / "bin"
-    _make_executable(
-        bin_dir / "make",
-        f"#!/usr/bin/env bash\nif [ \"${{1:-}}\" = \"setup\" ]; then touch '{marker}'; exit 0; fi\nexit 1\n",
-    )
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
-
-    # When выполняется Обновление зависимостей для skill-kit
-    res = subprocess.run(
-        [str(UPGRADE_SCRIPT), "--dir", str(project), "-p", "xronos-i-am/skill-kit=v0.2.0", "--format", "json"],
-        env=env,
-        text=True,
-        capture_output=True,
-    )
-
-    # Then вызван make setup без ручной правки ref в apm.yml
-    assert res.returncode == 0, res.stderr + res.stdout
-    payload = json.loads(res.stdout)
-    assert payload.get("status") == "upgraded"
-    assert payload.get("mode") == "skill_kit"
-    assert marker.is_file()
-    assert (project / "apm.yml").read_text(encoding="utf-8") == original_yml
-
-
 @pytest.mark.parametrize("_tag", ["[RULE-11.1]"])
 def test_rule_11_1_upgrade_returns_error_on_apm_failure_without_rollback(
     _tag: str, tmp_path: Path, invariants: InvariantRecorder
 ) -> None:
-    # Given Проект без skill-kit, где apm install завершается ошибкой
+    # Given Проект, где apm install завершается ошибкой
     project = tmp_path / "proj"
     project.mkdir()
     invariants.upgrade_projects.append(project)
@@ -297,7 +258,8 @@ def test_rule_11_1_upgrade_returns_error_on_apm_failure_without_rollback(
 
     # When выполняется Обновление зависимостей
     res = subprocess.run(
-        [str(UPGRADE_SCRIPT), "--dir", str(project), "-p", "acme/skill-a=v9.9.9", "--format", "json"],
+        [str(UPGRADE_SCRIPT), "acme/skill-a=v9.9.9"],
+        cwd=project,
         env=env,
         text=True,
         capture_output=True,

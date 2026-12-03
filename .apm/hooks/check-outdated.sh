@@ -110,4 +110,6 @@ while IFS=$'\t' read -r name current latest source; do
   fi
 done <<<"$parsed_tsv"
 
+printf '\nUse the `outdated-skills` skill to upgrade.\n'
+
 exit 0
