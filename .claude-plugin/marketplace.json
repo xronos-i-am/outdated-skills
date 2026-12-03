@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "outdated-skills",
+  "owner": {
+    "name": "Sergei Malykh"
+  },
+  "plugins": [
+    {
+      "name": "outdated-skills",
+      "source": "./",
+      "description": "Session-start hook: tells the agent about outdated dependencies in the project's apm.yml"
+    }
+  ]
+}
