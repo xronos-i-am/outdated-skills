@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "outdated-skills",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "description": "Alert about outdated apm.yml dependencies at session start and upgrade them with apm or make setup",
   "author": "Sergei Malykh"
 }
