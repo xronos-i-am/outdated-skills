@@ -4,8 +4,8 @@ import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCRIPT_PATH = REPO_ROOT / "skills" / "setup-outdated-skills" / "scripts" / "install-hooks.sh"
-CHECK_SCRIPT = REPO_ROOT / "skills" / "setup-outdated-skills" / "scripts" / "check-outdated.sh"
+SCRIPT_PATH = REPO_ROOT / "skills" / "setup-outdated-skills" / "scripts" / "install-hooks.py"
+CHECK_SCRIPT = REPO_ROOT / ".apm" / "hooks" / "check-outdated.sh"
 
 
 def _run_install_hooks(
@@ -19,7 +19,7 @@ def _run_install_hooks(
         env["XDG_CONFIG_HOME"] = str(home / ".config")
         env["XDG_DATA_HOME"] = str(home / ".local" / "share")
     return subprocess.run(
-        [str(SCRIPT_PATH), "--dir", str(project), *extra_args],
+        ["python3", str(SCRIPT_PATH), "--dir", str(project), *extra_args],
         env=env,
         text=True,
         capture_output=True,
@@ -33,7 +33,56 @@ def _row(payload: dict, target: str) -> dict:
     raise AssertionError(f"no row for {target}: {payload}")
 
 
-def test_install_hooks_rejects_claude_and_gemini_targets(tmp_path: Path) -> None:
+def test_install_hooks_reports_start_errors_as_json(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+
+    unknown = _run_install_hooks(project, "--target", "claude", "--project", "--format", "json")
+    assert unknown.returncode == 2
+    payload = json.loads(unknown.stdout)
+    assert payload["targets"] == []
+    assert "unknown target" in payload["error"]
+
+    missing = _run_install_hooks(
+        project,
+        "--target",
+        "agy",
+        "--project",
+        "--check-script",
+        str(tmp_path / "nope.sh"),
+        "--format",
+        "json",
+    )
+    assert missing.returncode == 1
+    payload = json.loads(missing.stdout)
+    assert payload["targets"] == []
+    assert "check-outdated.sh not found" in payload["error"]
+
+
+def test_install_hooks_dry_run_refuses_a_broken_hooks_file(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+    config = project / ".codex" / "hooks.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("{not json", encoding="utf-8")
+
+    res = _run_install_hooks(
+        project,
+        "--target",
+        "codex",
+        "--project",
+        "--check-script",
+        str(CHECK_SCRIPT),
+        "--dry-run",
+        "--format",
+        "json",
+    )
+    assert res.returncode != 0
+    assert config.read_text(encoding="utf-8") == "{not json"
+    assert not (project / ".agents" / "hooks" / "outdated-skills" / "codex-hook.py").exists()
+
+
+def test_install_hooks_refuses_claude_and_gemini_targets(tmp_path: Path) -> None:
     project = tmp_path / "proj"
     project.mkdir()
 
@@ -100,13 +149,22 @@ def test_install_hooks_is_idempotent_and_dry_run_writes_nothing(tmp_path: Path) 
     assert first.returncode == 0, first.stderr + first.stdout
     hooks_before = (project / ".agents" / "hooks.json").read_text(encoding="utf-8")
 
-    second = _run_install_hooks(project, "--target", "agy", "--project", "--verify", "--format", "json")
+    second = _run_install_hooks(
+        project,
+        "--target",
+        "agy",
+        "--project",
+        "--check-script",
+        str(CHECK_SCRIPT),
+        "--format",
+        "json",
+    )
     assert second.returncode == 0, second.stderr + second.stdout
-    assert _row(json.loads(second.stdout), "agy")["status"] == "ok"
     assert (project / ".agents" / "hooks.json").read_text(encoding="utf-8") == hooks_before
+    assert len(json.loads(hooks_before)["outdated-skills"]["SessionStart"]) == 1
 
 
-def test_install_hooks_agy_project_writes_hooks_json_and_verifies_adapter(tmp_path: Path) -> None:
+def test_install_hooks_agy_project_writes_hooks_json_and_shared_adapter(tmp_path: Path) -> None:
     project = tmp_path / "proj"
     project.mkdir()
 
@@ -123,13 +181,14 @@ def test_install_hooks_agy_project_writes_hooks_json_and_verifies_adapter(tmp_pa
     assert res.returncode == 0, res.stderr + res.stdout
     row = _row(json.loads(res.stdout), "agy")
     assert row["status"] == "installed"
-    assert row["verified"] is True
 
     hooks = json.loads((project / ".agents" / "hooks.json").read_text(encoding="utf-8"))
     command = hooks["outdated-skills"]["SessionStart"][0]["command"]
     assert "agy-hook.py" in command
-    assert (project / ".agents" / "hooks" / "outdated-skills" / "agy-hook.py").is_file()
-    assert (project / ".agents" / "hooks" / "outdated-skills" / "check-outdated.sh").is_file()
+    runtime = project / ".agents" / "hooks" / "outdated-skills"
+    assert (runtime / "agy-hook.py").is_file()
+    assert (runtime / "hook_adapter.py").is_file()
+    assert (runtime / "check-outdated.sh").is_file()
 
 
 def test_install_hooks_opencode_project_writes_managed_plugin(tmp_path: Path) -> None:
@@ -149,7 +208,6 @@ def test_install_hooks_opencode_project_writes_managed_plugin(tmp_path: Path) ->
     assert res.returncode == 0, res.stderr + res.stdout
     row = _row(json.loads(res.stdout), "opencode")
     assert row["status"] == "installed"
-    assert row["verified"] is True
 
     plugin = project / ".opencode" / "plugins" / "outdated-skills.ts"
     text = plugin.read_text(encoding="utf-8")
@@ -187,24 +245,8 @@ def test_install_hooks_global_uses_user_directories(tmp_path: Path) -> None:
 
     assert (home / ".gemini" / "config" / "hooks.json").is_file()
     assert (home / ".local" / "share" / "outdated-skills" / "agy-hook.py").is_file()
+    assert (home / ".local" / "share" / "outdated-skills" / "hook_adapter.py").is_file()
     assert (home / ".config" / "opencode" / "plugins" / "outdated-skills.ts").is_file()
-
-
-def test_install_hooks_verify_rejects_a_v1_opencode_plugin(tmp_path: Path) -> None:
-    project = tmp_path / "proj"
-    plugin = project / ".opencode" / "plugins" / "outdated-skills.ts"
-    plugin.parent.mkdir(parents=True)
-    plugin.write_text(
-        "// managed by outdated-skills — reinstalling the hooks overwrites this file\n"
-        "export const OutdatedSkills = async () => ({})\n",
-        encoding="utf-8",
-    )
-
-    res = _run_install_hooks(project, "--target", "opencode", "--project", "--verify", "--format", "json")
-    assert res.returncode != 0
-    row = _row(json.loads(res.stdout), "opencode")
-    assert row["status"] == "failed"
-    assert "V2 plugin API" in row["error"]
 
 
 def test_install_hooks_refuses_to_overwrite_a_foreign_opencode_plugin(tmp_path: Path) -> None:
@@ -229,8 +271,58 @@ def test_install_hooks_refuses_to_overwrite_a_foreign_opencode_plugin(tmp_path: 
     assert row["status"] == "failed"
     assert plugin.read_text(encoding="utf-8") == "// my own plugin\n"
 
+    forced = _run_install_hooks(
+        project,
+        "--target",
+        "opencode",
+        "--project",
+        "--check-script",
+        str(CHECK_SCRIPT),
+        "--force",
+        "--format",
+        "json",
+    )
+    assert forced.returncode == 0, forced.stderr + forced.stdout
+    assert "managed by outdated-skills" in plugin.read_text(encoding="utf-8")
 
-def test_install_hooks_cursor_project_preserves_existing_hooks_and_verifies(tmp_path: Path) -> None:
+
+def test_install_hooks_refuses_a_broken_hooks_file_without_force(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+    config = project / ".cursor" / "hooks.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("{not json", encoding="utf-8")
+
+    res = _run_install_hooks(
+        project,
+        "--target",
+        "cursor",
+        "--project",
+        "--check-script",
+        str(CHECK_SCRIPT),
+        "--format",
+        "json",
+    )
+    assert res.returncode != 0
+    assert config.read_text(encoding="utf-8") == "{not json"
+    assert not (project / ".agents" / "hooks" / "outdated-skills" / "cursor-hook.py").exists()
+
+    forced = _run_install_hooks(
+        project,
+        "--target",
+        "cursor",
+        "--project",
+        "--check-script",
+        str(CHECK_SCRIPT),
+        "--force",
+        "--format",
+        "json",
+    )
+    assert forced.returncode == 0, forced.stderr + forced.stdout
+    assert json.loads(config.read_text(encoding="utf-8"))["version"] == 1
+
+
+def test_install_hooks_cursor_project_preserves_existing_hooks(tmp_path: Path) -> None:
     project = tmp_path / "proj"
     cursor_hooks = project / ".cursor" / "hooks.json"
     cursor_hooks.parent.mkdir(parents=True)
@@ -260,7 +352,6 @@ def test_install_hooks_cursor_project_preserves_existing_hooks_and_verifies(tmp_
     assert first.returncode == 0, first.stderr + first.stdout
     row = _row(json.loads(first.stdout), "cursor")
     assert row["status"] == "installed"
-    assert row["verified"] is True
 
     # Re-run to verify idempotency and preservation of user hooks.
     second = _run_install_hooks(
@@ -284,7 +375,7 @@ def test_install_hooks_cursor_project_preserves_existing_hooks_and_verifies(tmp_
     assert (project / ".agents" / "hooks" / "outdated-skills" / "cursor-hook.py").is_file()
 
 
-def test_install_hooks_codex_project_preserves_existing_hooks_and_verifies(tmp_path: Path) -> None:
+def test_install_hooks_codex_project_preserves_existing_hooks(tmp_path: Path) -> None:
     project = tmp_path / "proj"
     codex_hooks = project / ".codex" / "hooks.json"
     codex_hooks.parent.mkdir(parents=True)
@@ -314,7 +405,6 @@ def test_install_hooks_codex_project_preserves_existing_hooks_and_verifies(tmp_p
     assert first.returncode == 0, first.stderr + first.stdout
     row = _row(json.loads(first.stdout), "codex")
     assert row["status"] == "installed"
-    assert row["verified"] is True
 
     second = _run_install_hooks(
         project,

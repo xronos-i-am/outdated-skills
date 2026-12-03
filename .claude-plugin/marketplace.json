@@ -8,7 +8,7 @@
     {
       "name": "outdated-skills",
       "source": "./",
-      "description": "Audit changes, diagnose access, safely upgrade apm.yml dependencies, and notify at session start about outdated APM packages"
+      "description": "Alert about outdated apm.yml dependencies at session start and upgrade them with apm or make setup"
     }
   ]
 }

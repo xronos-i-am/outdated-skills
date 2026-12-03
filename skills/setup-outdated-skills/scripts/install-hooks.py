@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Install and verify session-start notifications for outdated apm.yml dependencies.
+"""Install session-start notifications for outdated apm.yml dependencies.
 
 Native adapters are installed for Antigravity CLI (agy), opencode, Cursor, and OpenAI
 Codex CLI. Claude Code, Gemini CLI, and GitHub Copilot read the hook that APM deploys
 from the `outdated-skills` package's `.apm/hooks/`, so this installer does not touch
 them.
+
+The installer only writes files and reports the plan: the adapters are exercised by the
+package's pytest suite, not by a post-install self-check.
 """
 
 from __future__ import annotations
@@ -16,7 +19,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -24,9 +26,7 @@ HOOK_NAME = "outdated-skills"
 PLUGIN_MARKER = "managed by outdated-skills"
 TARGETS = ("agy", "opencode", "cursor", "codex")
 CHECK_PLACEHOLDER = "__OUTDATED_SKILLS_CHECK__"
-# opencode 2 loads only a default export with an id and setup(); the V1 named
-# export silently fails at server start with "Plugin failed".
-V2_PLUGIN_MARKERS = ("export default", "Plugin.define", "setup(")
+SHARED_ADAPTER = "hook_adapter.py"
 
 AGY_PROJECT_COMMAND = (
     'python3 "$(git rev-parse --show-toplevel 2>/dev/null || printf %s "$PWD")"'
@@ -97,32 +97,14 @@ def detect_targets() -> list[str]:
 
 
 def find_check_script(project_dir: Path, explicit: str | None = None) -> Path | None:
+    """Resolve check-outdated.sh from the explicit flag or the predictable package paths."""
     if explicit:
         path = Path(explicit).expanduser()
-        return path if path.is_file() else None
+        return path.resolve() if path.is_file() else None
 
-    here = Path(__file__).resolve().parent
-    # <root>/skills/<skill>/scripts has root two levels up;
-    # <root>/.apm/skills/<skill>/scripts and <root>/.agents/skills/<skill>/scripts have root three levels up.
-    roots = [here.parents[idx] for idx in (2, 3) if len(here.parents) > idx] or [project_dir]
-    skill_parent = here.parent.parent
     candidates = [
-        project_dir / ".agents" / "hooks" / "outdated-skills" / "check-outdated.sh",
-        project_dir / ".claude" / "hooks" / "outdated-skills" / "check-outdated.sh",
-        project_dir / ".codex" / "hooks" / "outdated-skills" / "check-outdated.sh",
+        project_dir / ".apm" / "hooks" / "check-outdated.sh",
         project_dir / "apm_modules" / "xronos-i-am" / "outdated-skills" / ".apm" / "hooks" / "check-outdated.sh",
-        *[r / "apm_modules" / "xronos-i-am" / "outdated-skills" / ".apm" / "hooks" / "check-outdated.sh" for r in roots],
-        *[r / ".apm" / "hooks" / "check-outdated.sh" for r in roots],
-        here / "check-outdated.sh",
-        skill_parent / "outdated-skills" / "scripts" / "check-outdated.sh",
-        _xdg_data_home() / "outdated-skills" / "check-outdated.sh",
-        _home() / ".claude" / "hooks" / "outdated-skills" / "check-outdated.sh",
-        _home() / ".codex" / "hooks" / "outdated-skills" / "check-outdated.sh",
-        _home() / ".agents" / "skills" / "outdated-skills" / "scripts" / "check-outdated.sh",
-        _home() / ".claude" / "skills" / "outdated-skills" / "scripts" / "check-outdated.sh",
-        _home() / ".cursor" / "skills" / "outdated-skills" / "scripts" / "check-outdated.sh",
-        _home() / ".codex" / "skills" / "outdated-skills" / "scripts" / "check-outdated.sh",
-        _xdg_config_home() / "opencode" / "skills" / "outdated-skills" / "scripts" / "check-outdated.sh",
     ]
     for candidate in candidates:
         if candidate.is_file():
@@ -161,13 +143,16 @@ def copy_runtime(
     check_script: Path,
     dry_run: bool,
     *,
-    adapter: str | None = None,
+    adapters: tuple[str, ...] = (),
 ) -> list[str]:
+    """Copy check-outdated.sh, the shared adapter and the requested thin entry points."""
     runtime = runtime_dir(scope, project_dir)
-    files: list[str] = []
+    here = Path(__file__).resolve().parent
     sources: list[tuple[Path, str]] = [(check_script, "check-outdated.sh")]
-    if adapter:
-        sources.append((Path(__file__).resolve().parent / adapter, adapter))
+    sources.append((here / SHARED_ADAPTER, SHARED_ADAPTER))
+    sources.extend((here / adapter, adapter) for adapter in adapters)
+
+    files: list[str] = []
     for source, name in sources:
         target = runtime / name
         files.append(str(target))
@@ -179,14 +164,18 @@ def copy_runtime(
     return files
 
 
-def _read_json_object(path: Path, *, label: str) -> dict[str, Any]:
+def _read_json_object(path: Path, *, label: str, force: bool) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
+        if force:
+            return {}
         raise RuntimeError(f"{label} at {path} is not valid JSON: {exc}; fix the file by hand") from exc
     if not isinstance(data, dict):
+        if force:
+            return {}
         raise RuntimeError(f"{label} at {path} must be a JSON object; fix the file by hand")
     return data
 
@@ -204,15 +193,16 @@ def install_agy(
     check_script: Path,
     *,
     dry_run: bool,
+    force: bool,
 ) -> dict[str, Any]:
     runtime = runtime_dir(scope, project_dir)
     config = project_dir / ".agents" / "hooks.json" if scope == "project" else _home() / ".gemini" / "config" / "hooks.json"
     command = AGY_PROJECT_COMMAND if scope == "project" else f"python3 {shlex.quote(str(runtime / 'agy-hook.py'))}"
     entry = {"SessionStart": [{"type": "command", "command": command, "timeout": 90}]}
-    data = {} if dry_run else _read_json_object(config, label="hooks file")
+    data = _read_json_object(config, label="hooks file", force=force)
     data[HOOK_NAME] = entry
 
-    files = copy_runtime(scope, project_dir, check_script, dry_run, adapter="agy-hook.py")
+    files = copy_runtime(scope, project_dir, check_script, dry_run, adapters=("agy-hook.py",))
     files.append(str(config))
     if not dry_run:
         _write_json(config, data)
@@ -273,24 +263,31 @@ def install_cursor(
     check_script: Path,
     *,
     dry_run: bool,
+    force: bool,
 ) -> dict[str, Any]:
     runtime = runtime_dir(scope, project_dir)
     config = project_dir / ".cursor" / "hooks.json" if scope == "project" else _home() / ".cursor" / "hooks.json"
     command = CURSOR_PROJECT_COMMAND if scope == "project" else f"python3 {shlex.quote(str(runtime / 'cursor-hook.py'))}"
-    data = {} if dry_run else _read_json_object(config, label="Cursor hooks file")
+    data = _read_json_object(config, label="Cursor hooks file", force=force)
     data.setdefault("version", 1)
     hooks = data.get("hooks")
     if hooks is None:
         hooks = {}
         data["hooks"] = hooks
     elif not isinstance(hooks, dict):
-        raise RuntimeError(f"Cursor hooks file at {config} has non-object 'hooks'; fix the file by hand")
+        if not force:
+            raise RuntimeError(f"Cursor hooks file at {config} has non-object 'hooks'; fix the file by hand")
+        hooks = {}
+        data["hooks"] = hooks
     entries = hooks.get("sessionStart")
     if entries is None:
         entries = []
         hooks["sessionStart"] = entries
     elif not isinstance(entries, list):
-        raise RuntimeError(f"Cursor hooks file at {config} has non-list 'hooks.sessionStart'; fix the file by hand")
+        if not force:
+            raise RuntimeError(f"Cursor hooks file at {config} has non-list 'hooks.sessionStart'; fix the file by hand")
+        entries = []
+        hooks["sessionStart"] = entries
 
     new_entry = {"command": command}
     replaced = False
@@ -302,7 +299,7 @@ def install_cursor(
     if not replaced:
         entries.append(new_entry)
 
-    files = copy_runtime(scope, project_dir, check_script, dry_run, adapter="cursor-hook.py")
+    files = copy_runtime(scope, project_dir, check_script, dry_run, adapters=("cursor-hook.py",))
     files.append(str(config))
     if not dry_run:
         _write_json(config, data)
@@ -332,23 +329,30 @@ def install_codex(
     check_script: Path,
     *,
     dry_run: bool,
+    force: bool,
 ) -> dict[str, Any]:
     runtime = runtime_dir(scope, project_dir)
     config = project_dir / ".codex" / "hooks.json" if scope == "project" else _home() / ".codex" / "hooks.json"
     command = CODEX_PROJECT_COMMAND if scope == "project" else f"python3 {shlex.quote(str(runtime / 'codex-hook.py'))}"
-    data = {} if dry_run else _read_json_object(config, label="Codex hooks file")
+    data = _read_json_object(config, label="Codex hooks file", force=force)
     hooks = data.get("hooks")
     if hooks is None:
         hooks = {}
         data["hooks"] = hooks
     elif not isinstance(hooks, dict):
-        raise RuntimeError(f"Codex hooks file at {config} has non-object 'hooks'; fix the file by hand")
+        if not force:
+            raise RuntimeError(f"Codex hooks file at {config} has non-object 'hooks'; fix the file by hand")
+        hooks = {}
+        data["hooks"] = hooks
     entries = hooks.get("SessionStart")
     if entries is None:
         entries = []
         hooks["SessionStart"] = entries
     elif not isinstance(entries, list):
-        raise RuntimeError(f"Codex hooks file at {config} has non-list 'hooks.SessionStart'; fix the file by hand")
+        if not force:
+            raise RuntimeError(f"Codex hooks file at {config} has non-list 'hooks.SessionStart'; fix the file by hand")
+        entries = []
+        hooks["SessionStart"] = entries
 
     new_group = {
         "matcher": "startup|clear",
@@ -363,7 +367,7 @@ def install_codex(
     if not replaced:
         entries.append(new_group)
 
-    files = copy_runtime(scope, project_dir, check_script, dry_run, adapter="codex-hook.py")
+    files = copy_runtime(scope, project_dir, check_script, dry_run, adapters=("codex-hook.py",))
     files.append(str(config))
     if not dry_run:
         _write_json(config, data)
@@ -378,182 +382,14 @@ def install_codex(
     }
 
 
-# --- Verification and reporting ------------------------------------------------------
-
-
-def verify_agy(scope: str, project_dir: Path) -> dict[str, Any]:
-    config = project_dir / ".agents" / "hooks.json" if scope == "project" else _home() / ".gemini" / "config" / "hooks.json"
-    try:
-        data = json.loads(config.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        return {"ok": False, "error": f"cannot read {config}: {exc}"}
-    entry = data.get(HOOK_NAME) if isinstance(data, dict) else None
-    handlers = (entry or {}).get("SessionStart") if isinstance(entry, dict) else None
-    if not isinstance(handlers, list) or not handlers:
-        return {"ok": False, "error": f"{config} has no {HOOK_NAME}.SessionStart handler"}
-    command = handlers[0].get("command") if isinstance(handlers[0], dict) else None
-    if not isinstance(command, str) or not command:
-        return {"ok": False, "error": f"{HOOK_NAME}.SessionStart has no command"}
-
-    runtime = runtime_dir(scope, project_dir)
-    adapter = runtime / "agy-hook.py"
-    if not adapter.is_file():
-        return {"ok": False, "error": f"missing {adapter}"}
-    if not (runtime / "check-outdated.sh").is_file():
-        return {"ok": False, "error": f"missing {runtime / 'check-outdated.sh'}"}
-    with tempfile.TemporaryDirectory(prefix="outdated-skills-verify-") as empty:
-        res = subprocess.run(
-            [sys.executable, str(adapter)],
-            input=json.dumps({"workspacePaths": [empty]}),
-            text=True,
-            capture_output=True,
-            timeout=60,
-        )
-    if res.returncode != 0:
-        return {"ok": False, "error": (res.stderr or res.stdout).strip() or f"exit code {res.returncode}"}
-    try:
-        payload = json.loads(res.stdout or "{}")
-    except json.JSONDecodeError as exc:
-        return {"ok": False, "error": f"adapter printed invalid JSON: {exc}: {res.stdout!r}"}
-    if not isinstance(payload, dict) or not (not payload or "injectSteps" in payload):
-        return {"ok": False, "error": f"unexpected adapter output: {res.stdout!r}"}
-    return {"ok": True, "command": command}
-
-
-def verify_opencode(scope: str, project_dir: Path) -> dict[str, Any]:
-    if scope == "project":
-        plugin = project_dir / ".opencode" / "plugins" / "outdated-skills.ts"
-    else:
-        plugin = _xdg_config_home() / "opencode" / "plugins" / "outdated-skills.ts"
-    if not plugin.is_file():
-        return {"ok": False, "error": f"missing {plugin}"}
-    text = plugin.read_text(encoding="utf-8")
-    if CHECK_PLACEHOLDER in text:
-        return {"ok": False, "error": f"{plugin} still contains {CHECK_PLACEHOLDER}"}
-    if PLUGIN_MARKER not in text:
-        return {"ok": False, "error": f"{plugin} is not managed by outdated-skills"}
-    missing = [marker for marker in V2_PLUGIN_MARKERS if marker not in text]
-    if missing:
-        return {
-            "ok": False,
-            "error": (
-                f"{plugin} does not use the opencode V2 plugin API "
-                f"(missing {', '.join(missing)}); reinstall the hooks"
-            ),
-        }
-    check = runtime_dir(scope, project_dir) / "check-outdated.sh"
-    if not check.is_file():
-        return {"ok": False, "error": f"missing {check}"}
-    return {"ok": True, "plugin": str(plugin)}
-
-
-def verify_cursor(scope: str, project_dir: Path) -> dict[str, Any]:
-    config = project_dir / ".cursor" / "hooks.json" if scope == "project" else _home() / ".cursor" / "hooks.json"
-    try:
-        data = json.loads(config.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        return {"ok": False, "error": f"cannot read {config}: {exc}"}
-    hooks = data.get("hooks") if isinstance(data, dict) else None
-    entries = hooks.get("sessionStart") if isinstance(hooks, dict) else None
-    command = None
-    if isinstance(entries, list):
-        for item in entries:
-            if isinstance(item, dict) and "cursor-hook.py" in str(item.get("command", "")):
-                command = item.get("command")
-                break
-    if not isinstance(command, str) or not command:
-        return {"ok": False, "error": f"{config} has no outdated-skills hooks.sessionStart handler"}
-
-    runtime = runtime_dir(scope, project_dir)
-    adapter = runtime / "cursor-hook.py"
-    if not adapter.is_file():
-        return {"ok": False, "error": f"missing {adapter}"}
-    if not (runtime / "check-outdated.sh").is_file():
-        return {"ok": False, "error": f"missing {runtime / 'check-outdated.sh'}"}
-    with tempfile.TemporaryDirectory(prefix="outdated-skills-verify-") as empty:
-        res = subprocess.run(
-            [sys.executable, str(adapter)],
-            input=json.dumps({"workspace_roots": [empty]}),
-            text=True,
-            capture_output=True,
-            timeout=60,
-        )
-    if res.returncode != 0:
-        return {"ok": False, "error": (res.stderr or res.stdout).strip() or f"exit code {res.returncode}"}
-    try:
-        payload = json.loads(res.stdout or "{}")
-    except json.JSONDecodeError as exc:
-        return {"ok": False, "error": f"adapter printed invalid JSON: {exc}: {res.stdout!r}"}
-    if not isinstance(payload, dict) or not (not payload or "additional_context" in payload):
-        return {"ok": False, "error": f"unexpected adapter output: {res.stdout!r}"}
-    return {"ok": True, "command": command}
-
-
-def verify_codex(scope: str, project_dir: Path) -> dict[str, Any]:
-    config = project_dir / ".codex" / "hooks.json" if scope == "project" else _home() / ".codex" / "hooks.json"
-    try:
-        data = json.loads(config.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        return {"ok": False, "error": f"cannot read {config}: {exc}"}
-    hooks = data.get("hooks") if isinstance(data, dict) else None
-    entries = hooks.get("SessionStart") if isinstance(hooks, dict) else None
-    command = None
-    if isinstance(entries, list):
-        for group in entries:
-            if not isinstance(group, dict):
-                continue
-            for handler in group.get("hooks") or []:
-                if isinstance(handler, dict) and "codex-hook.py" in str(handler.get("command", "")):
-                    command = handler.get("command")
-                    break
-            if command:
-                break
-    if not isinstance(command, str) or not command:
-        return {"ok": False, "error": f"{config} has no outdated-skills hooks.SessionStart handler"}
-
-    runtime = runtime_dir(scope, project_dir)
-    adapter = runtime / "codex-hook.py"
-    if not adapter.is_file():
-        return {"ok": False, "error": f"missing {adapter}"}
-    if not (runtime / "check-outdated.sh").is_file():
-        return {"ok": False, "error": f"missing {runtime / 'check-outdated.sh'}"}
-    with tempfile.TemporaryDirectory(prefix="outdated-skills-verify-") as empty:
-        res = subprocess.run(
-            [sys.executable, str(adapter)],
-            input=json.dumps({"cwd": empty}),
-            text=True,
-            capture_output=True,
-            timeout=60,
-        )
-    if res.returncode != 0:
-        return {"ok": False, "error": (res.stderr or res.stdout).strip() or f"exit code {res.returncode}"}
-    try:
-        payload = json.loads(res.stdout or "{}")
-    except json.JSONDecodeError as exc:
-        return {"ok": False, "error": f"adapter printed invalid JSON: {exc}: {res.stdout!r}"}
-    if not isinstance(payload, dict) or not (not payload or "hookSpecificOutput" in payload):
-        return {"ok": False, "error": f"unexpected adapter output: {res.stdout!r}"}
-    return {"ok": True, "command": command}
-
-
-def verify_target(target: str, scope: str, project_dir: Path) -> dict[str, Any]:
-    if target == "agy":
-        return verify_agy(scope, project_dir)
-    if target == "cursor":
-        return verify_cursor(scope, project_dir)
-    if target == "codex":
-        return verify_codex(scope, project_dir)
-    return verify_opencode(scope, project_dir)
-
-
 def emit_output(result: dict[str, Any], output_format: str) -> None:
     if output_format == "json":
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print(render_markdown(result), end="")
+        print(render_text(result), end="")
 
 
-def render_markdown(result: dict[str, Any]) -> str:
+def render_text(result: dict[str, Any]) -> str:
     lines = [
         "# Outdated-Skills Hooks",
         "",
@@ -575,7 +411,7 @@ def render_markdown(result: dict[str, Any]) -> str:
     if notes:
         lines.extend(["", "## Notes", ""])
         lines.extend(f"- {note}" for note in notes)
-    if any(row["status"] in ("installed", "already_installed") for row in result.get("targets", [])):
+    if any(row["status"] == "installed" for row in result.get("targets", [])):
         lines.extend(
             [
                 "",
@@ -613,9 +449,23 @@ def normalize_targets(values: list[str]) -> list[str]:
     return targets
 
 
+def _emit_start_error(code: int, project_dir: Path, scope: str, error: str, output_format: str) -> int:
+    if output_format == "json":
+        print(
+            json.dumps(
+                {"scope": scope, "project_dir": str(project_dir), "targets": [], "error": error},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        print(f"install-hooks: {error}", file=sys.stderr)
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Install and verify session-start notifications for outdated apm.yml dependencies.",
+        description="Install session-start notifications for outdated apm.yml dependencies.",
         epilog=(
             "agy, opencode, cursor, and codex get native adapters. Claude Code, Gemini CLI, and "
             "GitHub Copilot are covered by the package's .apm/hooks, which APM deploys automatically."
@@ -638,9 +488,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-d", "--dir", default=".", help="Project directory (default: .)")
     parser.add_argument("--check-script", help="Explicit path to check-outdated.sh")
     parser.add_argument("--dry-run", action="store_true", help="Show the plan without writing files")
-    parser.add_argument("--verify", action="store_true", help="Only verify already installed hooks")
-    parser.add_argument("--force", action="store_true", help="Overwrite an opencode plugin that outdated-skills does not own")
-    parser.add_argument("-f", "--format", choices=("markdown", "json"), default="markdown")
+    parser.add_argument("--force", action="store_true", help="Overwrite a foreign plugin or unparsable hook config")
+    parser.add_argument("-f", "--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
 
     project_dir = Path(args.dir).expanduser().resolve()
@@ -650,50 +499,33 @@ def main(argv: list[str] | None = None) -> int:
     try:
         targets = normalize_targets(args.target)
     except ValueError as exc:
-        print(f"install-hooks: {exc}", file=sys.stderr)
-        return 2
+        return _emit_start_error(2, project_dir, scope, str(exc), args.format)
 
     check_source = find_check_script(project_dir, args.check_script)
-    if not args.verify and check_source is None:
-        print(
-            "install-hooks: check-outdated.sh not found; pass --check-script <path> or "
+    if check_source is None:
+        return _emit_start_error(
+            1,
+            project_dir,
+            scope,
+            "check-outdated.sh not found; pass --check-script <path> or "
             "add xronos-i-am/outdated-skills as a project dependency",
-            file=sys.stderr,
+            args.format,
         )
-        return 1
 
     rows: list[dict[str, Any]] = []
     for target in targets:
-        if args.verify:
-            verified = verify_target(target, scope, project_dir)
-            rows.append(
-                {
-                    "target": target,
-                    "status": "ok" if verified.get("ok") else "failed",
-                    "error": verified.get("error"),
-                    **{k: v for k, v in verified.items() if k not in ("ok", "error")},
-                }
-            )
-            continue
-
         try:
             if target == "agy":
-                row = install_agy(project_dir, scope, check_source, dry_run=args.dry_run)
+                row = install_agy(project_dir, scope, check_source, dry_run=args.dry_run, force=args.force)
             elif target == "cursor":
-                row = install_cursor(project_dir, scope, check_source, dry_run=args.dry_run)
+                row = install_cursor(project_dir, scope, check_source, dry_run=args.dry_run, force=args.force)
             elif target == "codex":
-                row = install_codex(project_dir, scope, check_source, dry_run=args.dry_run)
+                row = install_codex(project_dir, scope, check_source, dry_run=args.dry_run, force=args.force)
             else:
                 row = install_opencode(project_dir, scope, check_source, dry_run=args.dry_run, force=args.force)
         except Exception as exc:  # noqa: BLE001 - one broken target must not stop the others
             rows.append({"target": target, "status": "failed", "error": str(exc)})
             continue
-        if not args.dry_run:
-            verified = verify_target(target, scope, project_dir)
-            row["verified"] = bool(verified.get("ok"))
-            if not verified.get("ok"):
-                row["status"] = "failed"
-                row["error"] = verified.get("error")
         rows.append(row)
 
     notes: list[str] = []

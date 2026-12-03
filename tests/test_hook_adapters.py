@@ -9,7 +9,9 @@ SKILL_SCRIPTS = REPO_ROOT / "skills" / "setup-outdated-skills" / "scripts"
 AGY_HOOK = SKILL_SCRIPTS / "agy-hook.py"
 CURSOR_HOOK = SKILL_SCRIPTS / "cursor-hook.py"
 CODEX_HOOK = SKILL_SCRIPTS / "codex-hook.py"
-CHECK_SCRIPT = SKILL_SCRIPTS / "check-outdated.sh"
+INSTALL_HOOKS = SKILL_SCRIPTS / "install-hooks.py"
+CHECK_SCRIPT = REPO_ROOT / ".apm" / "hooks" / "check-outdated.sh"
+OUTDATED_DEPS = REPO_ROOT / ".apm" / "hooks" / "outdated-deps.sh"
 
 
 def _make_executable(path: Path, content: str) -> None:
@@ -27,34 +29,116 @@ def _run_agy_hook(adapter: Path, workspace: Path) -> subprocess.CompletedProcess
     )
 
 
-def test_agy_hook_wraps_outdated_rows_into_inject_steps(tmp_path: Path) -> None:
-    adapter = tmp_path / "agy-hook.py"
-    adapter.write_text(AGY_HOOK.read_text(encoding="utf-8"), encoding="utf-8")
+def test_check_script_prints_the_unified_notice(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "apm.yml").write_text("name: demo\nversion: 0.1.0\n", encoding="utf-8")
+    (project / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
     _make_executable(
-        tmp_path / "check-outdated.sh",
+        bin_dir / "apm",
         """#!/usr/bin/env bash
-cat <<'JSON'
-{"status":"outdated","code":null,"reason":null,"outdated":[
-  {"name":"demo-skill","current":"v1.0.0","latest":"v1.1.0","source":"git tags"}
-]}
-JSON
+cat <<'OUT'
+| Package | Current | Latest | Status | Source |
+| --- | --- | --- | --- | --- |
+| demo-skill | v1.0.0 | v1.1.0 | outdated | git tags |
+OUT
 """,
     )
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+    res = subprocess.run([str(CHECK_SCRIPT)], cwd=project, env=env, text=True, capture_output=True)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.startswith("Start your first reply")
+    assert "❗ outdated-skills: newer versions are available" in res.stdout
+    assert "demo-skill: v1.0.0 → v1.1.0" in res.stdout
+    assert "| demo-skill | v1.0.0 | v1.1.0 | outdated | git tags |" in res.stdout
+
+    plain = subprocess.run([str(CHECK_SCRIPT), "--plain"], cwd=project, env=env, text=True, capture_output=True)
+    assert plain.returncode == 0, plain.stderr
+    assert "Start your first reply" not in plain.stdout
+    assert "demo-skill: v1.0.0 → v1.1.0" in plain.stdout
+
+
+def test_check_script_is_silent_for_unknown_rows_and_missing_apm_yml(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "apm.yml").write_text("name: demo\nversion: 0.1.0\n", encoding="utf-8")
+    (project / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    _make_executable(
+        bin_dir / "apm",
+        """#!/usr/bin/env bash
+printf '| demo-skill | v1.0.0 | v1.0.0 | unknown | git tags |\\n'
+""",
+    )
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+    unknown = subprocess.run([str(CHECK_SCRIPT)], cwd=project, env=env, text=True, capture_output=True)
+    assert unknown.returncode == 0, unknown.stderr
+    assert unknown.stdout == ""
+
+    (project / "apm.yml").unlink()
+    missing = subprocess.run([str(CHECK_SCRIPT)], cwd=project, env=env, text=True, capture_output=True)
+    assert missing.returncode == 0, missing.stderr
+    assert missing.stdout == ""
+
+
+def test_outdated_deps_wraps_the_same_notice_for_claude_and_plain(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "apm.yml").write_text("name: demo\nversion: 0.1.0\n", encoding="utf-8")
+    (project / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    _make_executable(
+        bin_dir / "apm",
+        """#!/usr/bin/env bash
+printf '| demo-skill | v1.0.0 | v1.1.0 | outdated | git tags |\\n'
+""",
+    )
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+    claude = subprocess.run(
+        ["bash", str(OUTDATED_DEPS)],
+        cwd=project,
+        env={**env, "CLAUDE_PROJECT_DIR": str(project)},
+        text=True,
+        capture_output=True,
+    )
+    assert claude.returncode == 0, claude.stderr
+    message = json.loads(claude.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert message == subprocess.run(
+        [str(CHECK_SCRIPT)], cwd=project, env=env, text=True, capture_output=True
+    ).stdout.strip()
+
+    plain = subprocess.run(["bash", str(OUTDATED_DEPS)], cwd=project, env=env, text=True, capture_output=True)
+    assert plain.returncode == 0, plain.stderr
+    assert "demo-skill: v1.0.0 → v1.1.0" in plain.stdout
+    assert "Start your first reply" not in plain.stdout
+
+
+def test_agy_hook_wraps_outdated_notice_into_inject_steps(tmp_path: Path) -> None:
+    adapter = tmp_path / "agy-hook.py"
+    adapter.write_text(AGY_HOOK.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "hook_adapter.py").write_text(
+        (SKILL_SCRIPTS / "hook_adapter.py").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    notice = "Start your first reply...\n\n❗ outdated-skills: newer versions are available\n  demo-skill: v1 → v2"
+    _make_executable(tmp_path / "check-outdated.sh", f"#!/usr/bin/env bash\nprintf '%s\\n' '{notice}'\n")
 
     res = _run_agy_hook(adapter, tmp_path)
     assert res.returncode == 0, res.stderr
     payload = json.loads(res.stdout)
-    message = payload["injectSteps"][0]["systemMessage"]["systemMessage"]
-    assert "Start your first reply" in message
-    assert "demo-skill: v1.0.0 → v1.1.0" in message
-    assert "| demo-skill | v1.0.0 | v1.1.0 | outdated | git tags |" in message
+    assert payload["injectSteps"][0]["systemMessage"]["systemMessage"] == notice
 
 
-def test_agy_hook_is_silent_without_apm_yml(tmp_path: Path) -> None:
+def test_agy_hook_is_silent_without_a_notice(tmp_path: Path) -> None:
     adapter = tmp_path / "agy-hook.py"
     adapter.write_text(AGY_HOOK.read_text(encoding="utf-8"), encoding="utf-8")
-    (tmp_path / "check-outdated.sh").write_bytes(CHECK_SCRIPT.read_bytes())
-    (tmp_path / "check-outdated.sh").chmod(0o755)
+    (tmp_path / "hook_adapter.py").write_text(
+        (SKILL_SCRIPTS / "hook_adapter.py").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    _make_executable(tmp_path / "check-outdated.sh", "#!/usr/bin/env bash\nexit 0\n")
 
     res = _run_agy_hook(adapter, tmp_path)
     assert res.returncode == 0, res.stderr
@@ -64,6 +148,9 @@ def test_agy_hook_is_silent_without_apm_yml(tmp_path: Path) -> None:
 def test_agy_hook_stays_silent_when_the_check_fails(tmp_path: Path) -> None:
     adapter = tmp_path / "agy-hook.py"
     adapter.write_text(AGY_HOOK.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "hook_adapter.py").write_text(
+        (SKILL_SCRIPTS / "hook_adapter.py").read_text(encoding="utf-8"), encoding="utf-8"
+    )
     _make_executable(tmp_path / "check-outdated.sh", "#!/usr/bin/env bash\nexit 1\n")
 
     res = _run_agy_hook(adapter, tmp_path)
@@ -87,7 +174,8 @@ def test_install_hooks_uses_the_repository_root_from_a_subdirectory(tmp_path: Pa
 
     res = subprocess.run(
         [
-            str(SKILL_SCRIPTS / "install-hooks.sh"),
+            "python3",
+            str(INSTALL_HOOKS),
             "--dir",
             str(subdir),
             "--target",
@@ -108,9 +196,9 @@ def test_install_hooks_uses_the_repository_root_from_a_subdirectory(tmp_path: Pa
     assert (repo / ".agents" / "hooks" / "outdated-skills" / "check-outdated.sh").is_file()
 
 
-def test_vendored_check_script_matches_the_hooks_skill_copy() -> None:
+def test_package_ships_the_hook_that_apm_deploys() -> None:
     hooks_dir = REPO_ROOT / ".apm" / "hooks"
-    assert (hooks_dir / "check-outdated.sh").read_bytes() == CHECK_SCRIPT.read_bytes()
+    assert (hooks_dir / "check-outdated.sh").is_file()
     assert (hooks_dir / "outdated-deps.sh").is_file()
     payload = json.loads((hooks_dir / "outdated-deps.json").read_text(encoding="utf-8"))
     assert payload["hooks"]["SessionStart"][0]["matcher"] == "startup|clear"
@@ -120,7 +208,6 @@ def test_vendored_check_script_matches_the_hooks_skill_copy() -> None:
 def test_package_does_not_depend_on_the_free_hook_package() -> None:
     text = (REPO_ROOT / "apm.yml").read_text(encoding="utf-8")
     assert "git: xronos-i-am/outdated-skills\n" not in text
-    assert (REPO_ROOT / ".apm" / "hooks" / "check-outdated.sh").is_file()
 
 
 def test_check_outdated_prefers_mise_apm_when_path_has_stale_mise_install(tmp_path: Path) -> None:
@@ -150,29 +237,25 @@ def test_check_outdated_prefers_mise_apm_when_path_has_stale_mise_install(tmp_pa
         "PATH": f"{stale_dir}:{bin_dir}:/usr/bin:/bin",
     }
     res = subprocess.run(
-        ["bash", str(CHECK_SCRIPT), "--format", "tsv"],
+        ["bash", str(CHECK_SCRIPT)],
         cwd=project,
         env=env,
         text=True,
         capture_output=True,
     )
     assert res.returncode == 0, res.stderr
-    assert res.stdout.strip() == "outdated\tdemo-skill\tv1.0.0\tv1.1.0\tgit tags"
+    assert "demo-skill: v1.0.0 → v1.1.0" in res.stdout
+    assert "Unsupported lockfile version" not in res.stdout
 
 
-def test_cursor_hook_wraps_outdated_rows_into_additional_context(tmp_path: Path) -> None:
+def test_cursor_hook_wraps_outdated_notice_into_additional_context(tmp_path: Path) -> None:
     adapter = tmp_path / "cursor-hook.py"
     adapter.write_text(CURSOR_HOOK.read_text(encoding="utf-8"), encoding="utf-8")
-    _make_executable(
-        tmp_path / "check-outdated.sh",
-        """#!/usr/bin/env bash
-cat <<'JSON'
-{"status":"outdated","code":null,"reason":null,"outdated":[
-  {"name":"demo-skill","current":"v1.0.0","latest":"v1.1.0","source":"git tags"}
-]}
-JSON
-""",
+    (tmp_path / "hook_adapter.py").write_text(
+        (SKILL_SCRIPTS / "hook_adapter.py").read_text(encoding="utf-8"), encoding="utf-8"
     )
+    notice = "Start your first reply...\n\n❗ outdated-skills: newer versions are available"
+    _make_executable(tmp_path / "check-outdated.sh", f"#!/usr/bin/env bash\nprintf '%s\\n' '{notice}'\n")
 
     res = subprocess.run(
         ["python3", str(adapter)],
@@ -181,25 +264,17 @@ JSON
         capture_output=True,
     )
     assert res.returncode == 0, res.stderr
-    payload = json.loads(res.stdout)
-    message = payload["additional_context"]
-    assert "Start your first reply" in message
-    assert "demo-skill: v1.0.0 → v1.1.0" in message
+    assert json.loads(res.stdout)["additional_context"] == notice
 
 
-def test_codex_hook_wraps_outdated_rows_into_hook_specific_output(tmp_path: Path) -> None:
+def test_codex_hook_wraps_outdated_notice_into_hook_specific_output(tmp_path: Path) -> None:
     adapter = tmp_path / "codex-hook.py"
     adapter.write_text(CODEX_HOOK.read_text(encoding="utf-8"), encoding="utf-8")
-    _make_executable(
-        tmp_path / "check-outdated.sh",
-        """#!/usr/bin/env bash
-cat <<'JSON'
-{"status":"outdated","code":null,"reason":null,"outdated":[
-  {"name":"demo-skill","current":"v1.0.0","latest":"v1.1.0","source":"git tags"}
-]}
-JSON
-""",
+    (tmp_path / "hook_adapter.py").write_text(
+        (SKILL_SCRIPTS / "hook_adapter.py").read_text(encoding="utf-8"), encoding="utf-8"
     )
+    notice = "Start your first reply...\n\n❗ outdated-skills: newer versions are available"
+    _make_executable(tmp_path / "check-outdated.sh", f"#!/usr/bin/env bash\nprintf '%s\\n' '{notice}'\n")
 
     res = subprocess.run(
         ["python3", str(adapter)],
@@ -210,6 +285,4 @@ JSON
     assert res.returncode == 0, res.stderr
     payload = json.loads(res.stdout)
     assert payload["hookSpecificOutput"]["hookEventName"] == "SessionStart"
-    message = payload["hookSpecificOutput"]["additionalContext"]
-    assert "Start your first reply" in message
-    assert "demo-skill: v1.0.0 → v1.1.0" in message
+    assert payload["hookSpecificOutput"]["additionalContext"] == notice

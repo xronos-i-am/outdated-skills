@@ -1,13 +1,13 @@
 # outdated-skills
 
-Хук старта сессии и скиллы для аудита изменений, диагностики доступа к GitLab/APM и безопасного обновления зависимостей `apm.yml` проекта.
+Хук старта сессии и скиллы для уведомления об устаревших зависимостях `apm.yml` и их обновления через `apm` или `make setup`.
 
 ## Скиллы пакета
 
 | Скилл | Что делает |
 | --- | --- |
-| `outdated-skills` | проверяет отставшие зависимости, аудитит изменения между версиями, диагностирует доступ к GitLab/APM и обновляет `ref` с автоматическим откатом |
-| `setup-outdated-skills` | ставит и проверяет уведомления на старте сессии для Antigravity CLI (`agy`), `opencode`, Cursor и OpenAI Codex CLI |
+| `outdated-skills` | проверяет отставшие зависимости и обновляет выбранные `ref` через `apm` (или `make setup` для `skill-kit`) |
+| `setup-outdated-skills` | ставит уведомления на старте сессии для Antigravity CLI (`agy`), `opencode`, Cursor и OpenAI Codex CLI |
 
 ## Установка в проект
 
@@ -26,7 +26,7 @@ apm install --dev xronos-i-am/outdated-skills
 ## Уведомления на старте сессии
 
 - **Claude Code, Gemini CLI, Codex CLI и GitHub Copilot** получают `SessionStart`-хук автоматически из `.apm/hooks/` при `apm install` (если указаны в `targets`).
-- **Antigravity CLI (`agy`), `opencode`, Cursor** (а также **Codex CLI** при пользовательской установке или без APM) настраиваются скиллом `setup-outdated-skills` — он запускает `scripts/install-hooks.sh` и проверяет установку через `--verify`.
+- **Antigravity CLI (`agy`), `opencode`, Cursor** (а также **Codex CLI** при пользовательской установке или без APM) настраиваются скиллом `setup-outdated-skills` — он запускает `scripts/install-hooks.py`.
 - **Проектный режим (`--project`)** — кладёт адаптеры в `.agents/hooks.json`, `.opencode/plugins/outdated-skills.ts`, `.cursor/hooks.json` и `.codex/hooks.json`; так как `apm install` перезаписывает `.opencode/`, плагин стоит коммитить или переустанавливать в `setup`-таргете проекта.
 - **Глобальный режим (`--global`)** — ставит хуки на всю машину в `~/.gemini/config/hooks.json`, `~/.config/opencode/plugins/outdated-skills.ts`, `~/.cursor/hooks.json` и `~/.codex/hooks.json`.
 

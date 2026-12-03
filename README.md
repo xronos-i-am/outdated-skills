@@ -1,6 +1,6 @@
 # outdated-skills
 
-Session-start hook and skills to audit changes, diagnose GitLab/APM access, and safely upgrade dependencies in a project's `apm.yml`.
+Session-start hook and skills to alert about outdated `apm.yml` dependencies and upgrade them with `apm` or `make setup`.
 
 Русская версия: [README.ru.md](README.ru.md)
 
@@ -8,8 +8,8 @@ Session-start hook and skills to audit changes, diagnose GitLab/APM access, and 
 
 | Skill | What it does |
 | --- | --- |
-| `outdated-skills` | checks outdated dependencies, audits commits/diffs between versions, diagnoses GitLab/APM access, and upgrades `ref` pins with automatic rollback |
-| `setup-outdated-skills` | installs and verifies session-start notifications for Antigravity CLI (`agy`), `opencode`, Cursor, and OpenAI Codex CLI |
+| `outdated-skills` | checks outdated dependencies and upgrades selected `ref` pins with `apm install` (or `make setup` for `skill-kit`) |
+| `setup-outdated-skills` | installs session-start notifications for Antigravity CLI (`agy`), `opencode`, Cursor, and OpenAI Codex CLI |
 
 ## Installation
 
@@ -28,7 +28,7 @@ apm install --dev xronos-i-am/outdated-skills
 ## Session-start notifications
 
 - **Claude Code, Gemini CLI, Codex CLI, and GitHub Copilot** get the `SessionStart` hook automatically from `.apm/hooks/` during `apm install` (for active `targets`).
-- **Antigravity CLI (`agy`), `opencode`, Cursor** (and **Codex CLI** for user-level installs or without APM) are configured by the `setup-outdated-skills` skill, which runs `scripts/install-hooks.sh` and verifies the setup via `--verify`.
+- **Antigravity CLI (`agy`), `opencode`, Cursor** (and **Codex CLI** for user-level installs or without APM) are configured by the `setup-outdated-skills` skill, which runs `scripts/install-hooks.py`.
 - **Project mode (`--project`)** writes adapters to `.agents/hooks.json`, `.opencode/plugins/outdated-skills.ts`, `.cursor/hooks.json`, and `.codex/hooks.json`. Because `apm install` rewrites `.opencode/`, commit the opencode plugin or re-run the installer in your project's setup target.
 - **User mode (`--global`)** installs hooks machine-wide into `~/.gemini/config/hooks.json`, `~/.config/opencode/plugins/outdated-skills.ts`, `~/.cursor/hooks.json`, and `~/.codex/hooks.json`.
 

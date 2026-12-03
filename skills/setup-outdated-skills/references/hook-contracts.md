@@ -1,6 +1,6 @@
 # Hook contracts
 
-All adapters call the same `check-outdated.sh --format json|tsv`, which only reports: it never changes `apm.yml`, `apm.lock.yaml`, or the installation.
+All adapters run the same `check-outdated.sh`, which prints the unified session-start notice, and wrap that text unchanged. The script only reports: it never changes `apm.yml`, `apm.lock.yaml`, or the installation. Python adapters share `hook_adapter.py`; the thin entry points only name the stdin keys and the output envelope.
 
 ## Antigravity CLI (`agy`)
 
@@ -40,7 +40,7 @@ Input arrives as JSON on stdin. The common fields used by the adapter are `works
 }
 ```
 
-An injected `systemMessage` is an out-of-band instruction for the agent and stays in the conversation; the person does not see it. When there is nothing to report, print `{}`.
+An injected `systemMessage` is an out-of-band instruction for the agent and stays in the conversation; the person does not see it. When there is nothing to report, print `{}`. The message is `check-outdated.sh` output verbatim: the notice starts with `Start your first reply with the text below, verbatim, before anything else: the person does not see this message.` and the same text is delivered by every harness.
 
 Locating the adapter in a project install: the hook command is
 
@@ -128,7 +128,7 @@ Input arrives as JSON on stdin (`cwd`). Output is `{"hookSpecificOutput": {"hook
 
 ## Claude Code, Gemini CLI, and GitHub Copilot
 
-`outdated-skills` ships the hook in `.apm/hooks/`, so APM deploys it as an async `SessionStart` hook with the `hookSpecificOutput.additionalContext` contract as soon as the package is a project dependency:
+`outdated-skills` ships the hook in `.apm/hooks/`, so APM deploys it as a `SessionStart` hook as soon as the package is a project dependency:
 
 ```json
 {
@@ -143,14 +143,16 @@ Input arrives as JSON on stdin (`cwd`). Output is `{"hookSpecificOutput": {"hook
 }
 ```
 
-APM deploys the files to `.claude/hooks/outdated-skills/`, `.gemini/hooks/outdated-skills/`, or `.github/hooks/` depending on active targets. The hooks installer does not manage these harnesses: add `xronos-i-am/outdated-skills` as a project dependency in `apm.yml`.
+Claude Code sets `CLAUDE_PROJECT_DIR`, so the hook returns the agent text as `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "…"}}`. Gemini CLI and GitHub Copilot do not set that variable: the same hook prints the notice as plain text without the agent preamble, which is the `выведено текстом` delivery.
 
-## Verification
+APM deploys the files to `.claude/hooks/outdated-skills/`, `.gemini/hooks/outdated-skills/`, or `.github/hooks/` depending on active targets. The hooks installer does not manage these harnesses; user-level installation is left to `apm install -g`.
+
+## Manual check
 
 ```bash
+# The unified notice for the current project (--plain drops the agent preamble)
+.apm/hooks/check-outdated.sh --plain
+
 # agy: valid JSON, no apm.yml in the test directory → {}
 printf '{"workspacePaths":["/tmp/empty"]}' | python3 ~/.local/share/outdated-skills/agy-hook.py
-
-# opencode: the plugin replaced the placeholder, uses the V2 default export, and the shared script exists
-scripts/install-hooks.sh --verify --target opencode --format json
 ```
