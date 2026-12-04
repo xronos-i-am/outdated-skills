@@ -15,7 +15,7 @@ English version: [README.md](README.md)
 1. Установите пакет как dev-зависимость:
 
    ```bash
-   apm install --dev xronos-i-am/outdated-skills
+   apm install --dev 'xronos-i-am/outdated-skills#^2.0.0'
    ```
 
 2. Запустите скилл `setup-outdated-skills` — он поставит проектные хуки для выбранных харнесов (Claude Code, Gemini CLI, Codex CLI, GitHub Copilot, Antigravity CLI, `opencode`, Cursor).
@@ -25,7 +25,7 @@ English version: [README.md](README.md)
 1. Установите пакет глобально:
 
    ```bash
-   apm install -g xronos-i-am/outdated-skills
+   apm install -g 'xronos-i-am/outdated-skills#^2.0.0'
    ```
 
 2. Запустите скилл `setup-outdated-skills` — он поставит глобальные хуки для выбранных харнесов.

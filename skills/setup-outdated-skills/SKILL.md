@@ -10,7 +10,7 @@ APM deploys project hooks automatically where supported, while the installer con
 ## Rules
 
 - Diagnose hook state and build the install plan only by running `python3 <skill dir>/scripts/install-hooks.py --dry-run`, instead of inspecting harness config files, `apm` internals, or running `check-outdated.sh`: it already prints the full hook state and install plan.
-- Match the hook scope to how `apm` installed `outdated-skills`: when the requested scope is missing, install the package there (`apm install --dev xronos-i-am/outdated-skills` or `apm install -g xronos-i-am/outdated-skills`) instead of switching hook scope.
+- Match the hook scope to how `apm` installed `outdated-skills`: when the requested scope is missing, install the package there (`apm install --dev 'xronos-i-am/outdated-skills#^2.0.0'` or `apm install -g 'xronos-i-am/outdated-skills#^2.0.0'`) instead of switching hook scope.
 - Ask for confirmation before writing user-level configs (whenever dry-run reports `Scope: global` or when passing `--global`), because they apply to every project on the machine.
 - Keep existing foreign plugins and malformed `hooks.json` files untouched unless the user explicitly approves `--force`.
 

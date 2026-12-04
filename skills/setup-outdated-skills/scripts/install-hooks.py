@@ -29,6 +29,8 @@ from typing import Any
 
 HOOK_NAME = "outdated-skills"
 PACKAGE = "xronos-i-am/outdated-skills"
+# Semver range so APM pins to the latest v2.x tag instead of the default branch.
+PACKAGE_SPEC = f"{PACKAGE}#^2.0.0"
 PLUGIN_MARKER = "managed by outdated-skills"
 TARGETS = ("agy", "opencode", "cursor", "codex")
 CHECK_PLACEHOLDER = "__OUTDATED_SKILLS_CHECK__"
@@ -55,7 +57,7 @@ def _xdg_data_home() -> Path:
 
 def _install_command(scope: str) -> str:
     """The apm command that installs the package in the given scope."""
-    return f"apm install -g {PACKAGE}" if scope == "global" else f"apm install --dev {PACKAGE}"
+    return f"apm install -g '{PACKAGE_SPEC}'" if scope == "global" else f"apm install --dev '{PACKAGE_SPEC}'"
 
 
 def detect_installed_packages(project_dir: Path) -> dict[str, str]:

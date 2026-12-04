@@ -15,7 +15,7 @@ Choose one scope and use it for both the package and its hooks: a project packag
 1. Install the package as a dev dependency:
 
    ```bash
-   apm install --dev xronos-i-am/outdated-skills
+   apm install --dev 'xronos-i-am/outdated-skills#^2.0.0'
    ```
 
 2. Run the `setup-outdated-skills` skill — it installs project hooks for the harnesses you choose (Claude Code, Gemini CLI, Codex CLI, GitHub Copilot, Antigravity CLI, `opencode`, Cursor).
@@ -25,7 +25,7 @@ Choose one scope and use it for both the package and its hooks: a project packag
 1. Install the package globally:
 
    ```bash
-   apm install -g xronos-i-am/outdated-skills
+   apm install -g 'xronos-i-am/outdated-skills#^2.0.0'
    ```
 
 2. Run the `setup-outdated-skills` skill — it installs global hooks for the harnesses you choose.

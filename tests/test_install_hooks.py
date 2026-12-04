@@ -536,7 +536,7 @@ def test_install_hooks_rejects_global_flag_for_project_only_package(tmp_path: Pa
     assert res.returncode == 1
     error = json.loads(res.stdout)["error"]
     assert "not installed in the global scope" in error
-    assert "apm install -g xronos-i-am/outdated-skills" in error
+    assert "apm install -g 'xronos-i-am/outdated-skills#^2.0.0'" in error
 
 
 def test_install_hooks_rejects_project_flag_for_global_only_package(tmp_path: Path) -> None:
@@ -551,7 +551,7 @@ def test_install_hooks_rejects_project_flag_for_global_only_package(tmp_path: Pa
     assert res.returncode == 1
     error = json.loads(res.stdout)["error"]
     assert "not installed in the project scope" in error
-    assert "apm install --dev xronos-i-am/outdated-skills" in error
+    assert "apm install --dev 'xronos-i-am/outdated-skills#^2.0.0'" in error
 
 
 def test_install_hooks_reports_when_package_is_not_installed(tmp_path: Path) -> None:
