@@ -36,8 +36,8 @@ Ask the user for confirmation, then run `upgrade.py` from the project root. It u
 <skill dir>/scripts/upgrade.py
 ```
 
-- `git tags` pins are rewritten in `apm.yml` (`ref:` or the `#tag` part of a scalar entry), then resolved with `apm update --yes`.
-- `git branch` pins stay unchanged in `apm.yml`; `apm update --yes` re-resolves them.
+- Fixed `git tags` pins are rewritten in `apm.yml` (`ref:` or the `#tag` part of a scalar entry), then resolved with `apm update --yes`.
+- Semver ranges (such as `^2.0.0`) and `git branch` pins stay unchanged in `apm.yml`; `apm update --yes` re-resolves them in `apm.lock.yaml`.
 - Transitive dependencies are skipped with their parent package named: they need a new parent release and a parent `ref` bump, not a direct `apm.yml` edit.
 
 Do not edit `apm.yml` by hand around `upgrade.py`.

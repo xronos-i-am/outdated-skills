@@ -377,3 +377,52 @@ def test_upgrade_preserves_trailing_spaces_in_scalar_line(tmp_path: Path) -> Non
 
     assert res.returncode == 0, res.stderr + res.stdout
     assert "    - acme/skill#v1.1.0   \n" in (project / "apm.yml").read_text(encoding="utf-8")
+
+
+def test_upgrade_refreshes_scalar_semver_range_without_editing_apm_yml(tmp_path: Path) -> None:
+    original = (
+        "name: demo\n"
+        "version: 0.1.0\n"
+        "devDependencies:\n"
+        "  apm:\n"
+        "    - xronos-i-am/outdated-skills#^2.0.0\n"
+    )
+    project = _project(tmp_path, original)
+    bin_dir, log = _fake_apm(
+        tmp_path,
+        "| xronos-i-am/outdated-skills | v2.3.0 | v2.4.1 | outdated | git tags |",
+    )
+
+    res = _run_upgrade(project, bin_dir=bin_dir)
+
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "xronos-i-am/outdated-skills: v2.3.0 → v2.4.1 (kept range ^2.0.0)" in res.stdout
+    assert (project / "apm.yml").read_text(encoding="utf-8") == original
+    assert "update --yes" in _calls(log)
+
+
+def test_upgrade_refreshes_mapping_semver_ranges_without_editing_apm_yml(tmp_path: Path) -> None:
+    original = (
+        "name: demo\n"
+        "version: 0.1.0\n"
+        "devDependencies:\n"
+        "  apm:\n"
+        "    - git: acme/agent-kit\n"
+        "      ref: ^1.0.0\n"
+        "    - git: acme/helper\n"
+        "      ref: '~1.2.0'\n"
+    )
+    project = _project(tmp_path, original)
+    bin_dir, log = _fake_apm(
+        tmp_path,
+        "| acme/agent-kit | v1.2.4 | v1.2.9 | outdated | git tags |\n"
+        "| acme/helper | v1.2.0 | v1.2.3 | outdated | git tags |",
+    )
+
+    res = _run_upgrade(project, bin_dir=bin_dir)
+
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "acme/agent-kit: v1.2.4 → v1.2.9 (kept range ^1.0.0)" in res.stdout
+    assert "acme/helper: v1.2.0 → v1.2.3 (kept range ~1.2.0)" in res.stdout
+    assert (project / "apm.yml").read_text(encoding="utf-8") == original
+    assert "update --yes" in _calls(log)

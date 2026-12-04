@@ -126,6 +126,13 @@ def _matches(entry: Entry, package: str) -> bool:
     return False
 
 
+def _is_semver_range(ref: str | None) -> bool:
+    """Return True when ref is a semver range (^, ~, comparator, or wildcard) rather than a fixed tag."""
+    if not ref:
+        return False
+    return ref.startswith(("^", "~", ">", "<")) or "*" in ref or bool(re.search(r"(?:^|\.)[xX]$", ref))
+
+
 def _rewrite_ref_line(raw_line: str, new_ref: str) -> str:
     """Replace the value on a `ref: ...` line, preserving indentation, quotes, and inline comments."""
     match = re.match(r"^(\s*(?:-\s+)?ref:\s*)(.*?)(\s+#.*)?$", raw_line)
@@ -260,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
 
     line_edits: dict[int, str] = {}
     tag_updates: list[tuple[str, str | None, str]] = []
+    range_updates: list[tuple[str, str, str, str]] = []
     branch_updates: list[tuple[str, str, str]] = []
     skipped_transitive: list[tuple[OutdatedRow, list[str]]] = []
     skipped_manual: list[tuple[OutdatedRow, str]] = []
@@ -284,6 +292,10 @@ def main(argv: list[str] | None = None) -> int:
             continue
 
         for entry in matching:
+            if _is_semver_range(entry.ref):
+                assert entry.ref is not None
+                range_updates.append((entry.git, row.current, row.latest, entry.ref))
+                continue
             if entry.ref_line is None:
                 return _fail(f"dependency '{entry.git}' has no ref to update; update it by hand")
             if entry.is_scalar:
@@ -292,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
                 line_edits[entry.ref_line] = _rewrite_ref_line(lines[entry.ref_line], row.latest)
             tag_updates.append((entry.git, entry.ref, row.latest))
 
-    if not tag_updates and not branch_updates:
+    if not tag_updates and not range_updates and not branch_updates:
         _print_skipped(skipped_transitive)
         _print_manual_skips(skipped_manual)
         return 0
@@ -309,6 +321,8 @@ def main(argv: list[str] | None = None) -> int:
 
     for pkg, old_ref, new_ref in tag_updates + branch_updates:
         print(f"{pkg}: {old_ref} → {new_ref}")
+    for pkg, current, latest, ref in range_updates:
+        print(f"{pkg}: {current} → {latest} (kept range {ref})")
     _print_skipped(skipped_transitive)
     _print_manual_skips(skipped_manual)
     return 0
