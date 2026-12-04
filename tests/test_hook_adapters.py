@@ -31,7 +31,12 @@ def _run_agy_hook(adapter: Path, workspace: Path) -> subprocess.CompletedProcess
     )
 
 
-def test_check_script_prints_the_unified_notice(tmp_path: Path) -> None:
+def _seed_outdated_project(
+    tmp_path: Path,
+    *,
+    outdated_table: str,
+    why_body: str = 'printf \'{"package":{"is_direct":true,"repo_url":"%s"},"paths":[]}\\n\' "$3"\n  exit 0',
+) -> tuple[Path, dict[str, str]]:
     project = tmp_path / "proj"
     project.mkdir()
     (project / "apm.yml").write_text("name: demo\nversion: 0.1.0\n", encoding="utf-8")
@@ -39,27 +44,159 @@ def test_check_script_prints_the_unified_notice(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     _make_executable(
         bin_dir / "apm",
-        """#!/usr/bin/env bash
-cat <<'OUT'
-| Package | Current | Latest | Status | Source |
-| --- | --- | --- | --- | --- |
-| demo-skill | v1.0.0 | v1.1.0 | outdated | git tags |
+        f"""#!/usr/bin/env bash
+if [ "${{1:-}}" = "outdated" ]; then
+  cat <<'OUT'
+{outdated_table.rstrip()}
 OUT
+  exit 0
+fi
+if [ "${{1:-}}" = "deps" ] && [ "${{2:-}}" = "why" ]; then
+  {why_body}
+fi
+exit 1
 """,
     )
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    return project, {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+
+def test_check_script_prints_the_unified_notice(tmp_path: Path) -> None:
+    project, env = _seed_outdated_project(
+        tmp_path,
+        outdated_table=(
+            "| Package | Current | Latest | Status | Source |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| demo-skill | v1.0.0 | v1.1.0 | outdated | git tags |"
+        ),
+    )
 
     res = subprocess.run([str(CHECK_SCRIPT)], cwd=project, env=env, text=True, capture_output=True)
     assert res.returncode == 0, res.stderr
     assert res.stdout.startswith("Start your first reply")
     assert "❗ outdated-skills: newer versions are available" in res.stdout
-    assert "demo-skill: v1.0.0 → v1.1.0" in res.stdout
-    assert "| demo-skill | v1.0.0 | v1.1.0 | outdated | git tags |" in res.stdout
+    assert "  demo-skill: v1.0.0 → v1.1.0" in res.stdout
+    assert "Use the `outdated-skills` skill to upgrade." in res.stdout
+    assert "The apm outdated rows:" not in res.stdout
+    assert "| demo-skill |" not in res.stdout
+    assert "Transitive dependencies" not in res.stdout
 
     plain = subprocess.run([str(CHECK_SCRIPT), "--plain"], cwd=project, env=env, text=True, capture_output=True)
     assert plain.returncode == 0, plain.stderr
     assert "Start your first reply" not in plain.stdout
-    assert "demo-skill: v1.0.0 → v1.1.0" in plain.stdout
+    assert "  demo-skill: v1.0.0 → v1.1.0" in plain.stdout
+    assert "Use the `outdated-skills` skill to upgrade." in plain.stdout
+    assert "The apm outdated rows:" not in plain.stdout
+
+
+def test_check_script_separates_direct_and_transitive_dependencies(tmp_path: Path) -> None:
+    project, env = _seed_outdated_project(
+        tmp_path,
+        outdated_table=(
+            "| Package | Current | Latest | Status | Source |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| acme/direct-skill | v1.0.0 | v1.2.0 | outdated | git tags |\n"
+            "| acme/shared-skill | v2.0.0 | v2.1.0 | outdated | git tags |"
+        ),
+        why_body="""case "$3" in
+    acme/direct-skill)
+      printf '{"package":{"is_direct":true,"repo_url":"acme/direct-skill"},"paths":[]}\\n'
+      ;;
+    acme/shared-skill)
+      printf '{"package":{"is_direct":false,"repo_url":"acme/shared-skill"},"paths":[{"chain":[{"repo_url":"acme/parent-a","is_direct":true},{"repo_url":"acme/shared-skill","is_direct":false}]},{"chain":[{"repo_url":"acme/parent-b","is_direct":true},{"repo_url":"acme/shared-skill","is_direct":false}]},{"chain":[{"repo_url":"acme/parent-a","is_direct":true},{"repo_url":"acme/shared-skill","is_direct":false}]}]}\\n'
+      ;;
+    *)
+      exit 1
+      ;;
+  esac
+  exit 0""",
+    )
+
+    res = subprocess.run([str(CHECK_SCRIPT), "--plain"], cwd=project, env=env, text=True, capture_output=True)
+    assert res.returncode == 0, res.stderr
+    expected = (
+        "❗ outdated-skills: newer versions are available\n"
+        "  acme/direct-skill: v1.0.0 → v1.2.0\n"
+        "\n"
+        "Transitive dependencies (not declared directly in apm.yml; update parent ref/release, or re-resolve lockfile if parent already allows it):\n"
+        "  acme/shared-skill: v2.0.0 → v2.1.0 (via acme/parent-a, acme/parent-b)\n"
+        "\n"
+        "Use the `outdated-skills` skill to upgrade.\n"
+    )
+    assert res.stdout == expected
+
+
+def test_check_script_omits_upgrade_hint_when_only_transitive_outdated(tmp_path: Path) -> None:
+    project, env = _seed_outdated_project(
+        tmp_path,
+        outdated_table=(
+            "| Package | Current | Latest | Status | Source |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| acme/shared-skill | v2.0.0 | v2.1.0 | outdated | git tags |"
+        ),
+        why_body=(
+            'printf \'{"package":{"is_direct":false,"repo_url":"acme/shared-skill"},'
+            '"paths":[{"chain":[{"repo_url":"acme/parent","is_direct":true},'
+            '{"repo_url":"acme/shared-skill","is_direct":false}]}]}\\n\'\n  exit 0'
+        ),
+    )
+
+    res = subprocess.run([str(CHECK_SCRIPT), "--plain"], cwd=project, env=env, text=True, capture_output=True)
+    assert res.returncode == 0, res.stderr
+    expected = (
+        "❗ outdated-skills: newer versions are available\n"
+        "\n"
+        "Transitive dependencies (not declared directly in apm.yml; update parent ref/release, or re-resolve lockfile if parent already allows it):\n"
+        "  acme/shared-skill: v2.0.0 → v2.1.0 (via acme/parent)\n"
+    )
+    assert res.stdout == expected
+    assert "Use the `outdated-skills` skill to upgrade." not in res.stdout
+
+
+def test_check_script_falls_back_when_deps_why_fails_or_returns_invalid_json(tmp_path: Path) -> None:
+    project, env = _seed_outdated_project(
+        tmp_path,
+        outdated_table=(
+            "| Package | Current | Latest | Status | Source |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| acme/err-skill | v1.0.0 | v1.1.0 | outdated | git tags |\n"
+            "| acme/bad-json | v2.0.0 | v2.1.0 | outdated | git tags |"
+        ),
+        why_body="""if [ "$3" = "acme/bad-json" ]; then
+    printf 'not json at all\\n'
+    exit 0
+  fi
+  echo "package not found" >&2
+  exit 1""",
+    )
+
+    res = subprocess.run([str(CHECK_SCRIPT), "--plain"], cwd=project, env=env, text=True, capture_output=True)
+    assert res.returncode == 0, res.stderr
+    expected = (
+        "❗ outdated-skills: newer versions are available\n"
+        "  acme/err-skill: v1.0.0 → v1.1.0\n"
+        "  acme/bad-json: v2.0.0 → v2.1.0\n"
+    )
+    assert res.stdout == expected
+    assert "(via" not in res.stdout
+    assert "Transitive dependencies" not in res.stdout
+    assert "Use the `outdated-skills` skill to upgrade." not in res.stdout
+
+
+def test_check_script_parses_table_with_wanted_column_by_header(tmp_path: Path) -> None:
+    project, env = _seed_outdated_project(
+        tmp_path,
+        outdated_table=(
+            "┃ Package       ┃ Current ┃ Wanted ┃ Latest ┃ Status   ┃ Source   ┃\n"
+            "│ acme/pkg-a    │ v1.0.0  │ v1.2.0 │ v2.0.0 │ outdated │ git tags │\n"
+            "│ acme/pkg-ok   │ v1.0.0  │ v1.0.0 │ v1.0.0 │ up-to-date │ git tags │"
+        ),
+    )
+
+    res = subprocess.run([str(CHECK_SCRIPT), "--plain"], cwd=project, env=env, text=True, capture_output=True)
+    assert res.returncode == 0, res.stderr
+    assert "  acme/pkg-a: v1.0.0 → v2.0.0\n" in res.stdout
+    assert "acme/pkg-ok" not in res.stdout
+    assert "Use the `outdated-skills` skill to upgrade." in res.stdout
 
 
 def test_check_script_is_silent_for_unknown_rows_and_missing_apm_yml(tmp_path: Path) -> None:
@@ -87,18 +224,10 @@ printf '| demo-skill | v1.0.0 | v1.0.0 | unknown | git tags |\\n'
 
 
 def test_outdated_deps_wraps_the_same_notice_for_claude_and_plain(tmp_path: Path) -> None:
-    project = tmp_path / "proj"
-    project.mkdir()
-    (project / "apm.yml").write_text("name: demo\nversion: 0.1.0\n", encoding="utf-8")
-    (project / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
-    bin_dir = tmp_path / "bin"
-    _make_executable(
-        bin_dir / "apm",
-        """#!/usr/bin/env bash
-printf '| demo-skill | v1.0.0 | v1.1.0 | outdated | git tags |\\n'
-""",
+    project, env = _seed_outdated_project(
+        tmp_path,
+        outdated_table="| demo-skill | v1.0.0 | v1.1.0 | outdated | git tags |",
     )
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
 
     claude = subprocess.run(
         ["bash", str(OUTDATED_DEPS)],
@@ -249,7 +378,17 @@ def test_check_outdated_prefers_mise_apm_when_path_has_stale_mise_install(tmp_pa
     )
     _make_executable(
         current_dir / "apm",
-        "#!/usr/bin/env bash\nprintf '| demo-skill | v1.0.0 | v1.1.0 | outdated | git tags |\\n'\n",
+        """#!/usr/bin/env bash
+if [ "${1:-}" = "outdated" ]; then
+  printf '| demo-skill | v1.0.0 | v1.1.0 | outdated | git tags |\\n'
+  exit 0
+fi
+if [ "${1:-}" = "deps" ] && [ "${2:-}" = "why" ]; then
+  printf '{"package":{"is_direct":true,"repo_url":"%s"},"paths":[]}\\n' "$3"
+  exit 0
+fi
+exit 1
+""",
     )
     _make_executable(
         bin_dir / "mise",

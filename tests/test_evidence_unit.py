@@ -5,9 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
-import os
 import stat
-import subprocess
 import sys
 from contextlib import redirect_stdout
 from dataclasses import dataclass, field
@@ -18,7 +16,6 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOK_ADAPTER_PATH = REPO_ROOT / "skills" / "setup-outdated-skills" / "scripts" / "hook_adapter.py"
-UPGRADE_SCRIPT = REPO_ROOT / "skills" / "outdated-skills" / "scripts" / "upgrade.py"
 
 
 def _load_hook_adapter() -> Any:
@@ -39,7 +36,6 @@ def _make_executable(path: Path, content: str) -> None:
 class InvariantRecorder:
     readonly_snapshots: dict[Path, bytes] = field(default_factory=dict)
     agent_notices: list[str] = field(default_factory=list)
-    upgrade_projects: list[Path] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -54,11 +50,6 @@ def invariants() -> InvariantRecorder:
     # [INV-3] Текст уведомления одинаков между харнессами
     if len(recorder.agent_notices) > 1:
         assert len(set(recorder.agent_notices)) == 1, "[INV-3] Текст уведомления различается"
-
-    # [INV-4] При обновлении не создаются резервные каталоги
-    for project in recorder.upgrade_projects:
-        backup_dirs = [p for p in project.iterdir() if "backup" in p.name.lower()]
-        assert not backup_dirs, f"[INV-4] Обнаружены резервные каталоги: {backup_dirs}"
 
 
 def _invoke_adapter(
@@ -216,59 +207,6 @@ def test_rule_4_3_hook_adapter_emits_error_notice_when_apm_outdated_fails(
     assert "apm outdated failed" in out.get("additional_context", "")
 
 
-@pytest.mark.parametrize("_tag", ["[RULE-8.2]"])
-def test_rule_8_2_upgrade_all_outdated_updates_all_refs(
-    _tag: str, tmp_path: Path, invariants: InvariantRecorder
-) -> None:
-    # Given Проект с двумя устаревшими зависимостями
-    project = tmp_path / "proj"
-    project.mkdir()
-    invariants.upgrade_projects.append(project)
-    (project / "apm.yml").write_text(
-        "name: demo\nversion: 0.1.0\ndependencies:\n  apm:\n"
-        "    - git: acme/skill-a\n      ref: v1.0.0\n"
-        "    - git: acme/skill-b\n      ref: v2.0.0\n",
-        encoding="utf-8",
-    )
-    bin_dir = tmp_path / "bin"
-    _make_executable(
-        bin_dir / "apm",
-        """#!/usr/bin/env bash
-if [ "${1:-}" = "outdated" ]; then
-  cat <<'OUT'
-| Package | Current | Latest | Status | Source |
-| --- | --- | --- | --- | --- |
-| skill-a | v1.0.0 | v1.2.0 | outdated | git tags |
-| skill-b | v2.0.0 | v2.1.0 | outdated | git tags |
-OUT
-  exit 0
-fi
-if [ "${1:-}" = "update" ]; then
-  exit 0
-fi
-exit 1
-""",
-    )
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
-
-    # When выполняется Обновление зависимостей
-    res = subprocess.run(
-        [str(UPGRADE_SCRIPT)],
-        cwd=project,
-        env=env,
-        text=True,
-        capture_output=True,
-    )
-
-    # Then обе версии обновлены в apm.yml
-    assert res.returncode == 0, res.stderr + res.stdout
-    assert "acme/skill-a: v1.0.0 → v1.2.0" in res.stdout
-    assert "acme/skill-b: v2.0.0 → v2.1.0" in res.stdout
-    updated = (project / "apm.yml").read_text(encoding="utf-8")
-    assert "ref: v1.2.0" in updated
-    assert "ref: v2.1.0" in updated
-
-
 @pytest.mark.parametrize("_tag", ["[MUT-GIVEN-1.1]"])
 def test_mut_given_1_1_only_unknown_dependency_produces_empty_output(
     _tag: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -305,20 +243,3 @@ def test_mut_when_5_1_without_install_hooks_harnesses_remain_unconfigured(
     assert not (project / ".agents" / "hooks.json").exists()
     assert not (project / ".cursor" / "hooks.json").exists()
     assert not (project / ".codex" / "hooks.json").exists()
-
-
-@pytest.mark.parametrize("_tag", ["[MUT-WHEN-8.1]"])
-def test_mut_when_8_1_without_upgrade_apm_yml_stays_unchanged(
-    _tag: str, tmp_path: Path
-) -> None:
-    # Given Проект с устаревшей зависимостью
-    project = tmp_path / "proj"
-    project.mkdir()
-    original = "name: demo\nversion: 0.1.0\ndependencies:\n  apm:\n    - git: acme/skill-a\n      ref: v1.0.0\n"
-    (project / "apm.yml").write_text(original, encoding="utf-8")
-
-    # When Обновление зависимостей не выполняется
-    _ = project
-
-    # Then версия зависимости в apm.yml остаётся прежней
-    assert (project / "apm.yml").read_text(encoding="utf-8") == original

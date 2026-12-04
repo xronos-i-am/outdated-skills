@@ -32,8 +32,8 @@ Choose one scope and use it for both the package and its hooks: a project packag
 
 ## How it works
 
-- **At session start**, the hook runs `apm outdated` asynchronously and reports `outdated` rows to the agent without editing files.
-- **To check and upgrade**, use the `outdated-skills` skill — it lists outdated dependencies and upgrades selected `ref` pins in `apm.yml` via `apm install`.
+- **At session start**, the hook runs `apm outdated` asynchronously and reports outdated dependencies (marking transitive ones with their parent) without editing files.
+- **To check and upgrade**, use the `outdated-skills` skill — it classifies outdated dependencies via the APM CLI, refreshes floating refs with `apm update`, and upgrades selected direct pins via `apm install`.
 
 ## Private repositories and GitLab
 

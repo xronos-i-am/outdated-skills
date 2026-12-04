@@ -18,7 +18,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CHECK_SCRIPT = REPO_ROOT / ".apm" / "hooks" / "check-outdated.sh"
 OUTDATED_DEPS_HOOK = REPO_ROOT / ".apm" / "hooks" / "outdated-deps.sh"
 INSTALL_HOOKS = REPO_ROOT / "skills" / "setup-outdated-skills" / "scripts" / "install-hooks.py"
-UPGRADE_SCRIPT = REPO_ROOT / "skills" / "outdated-skills" / "scripts" / "upgrade.py"
 
 
 def _make_executable(path: Path, content: str) -> None:
@@ -32,7 +31,6 @@ class InvariantRecorder:
     readonly_snapshots: dict[Path, bytes] = field(default_factory=dict)
     foreign_hooks_expectations: list[tuple[Path, str]] = field(default_factory=list)
     agent_notices: list[str] = field(default_factory=list)
-    upgrade_projects: list[Path] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -56,11 +54,6 @@ def invariants() -> InvariantRecorder:
         for other in recorder.agent_notices[1:]:
             assert other == first, "[INV-3] Текст уведомления различается между харнессами"
 
-    # [INV-4] При обновлении не создаются резервные каталоги
-    for project in recorder.upgrade_projects:
-        backup_dirs = [p for p in project.iterdir() if "backup" in p.name.lower()]
-        assert not backup_dirs, f"[INV-4] Обнаружены резервные каталоги: {backup_dirs}"
-
 
 @pytest.mark.parametrize("_tag", ["[RULE-1.4]"])
 def test_rule_1_4_check_script_and_outdated_deps_emit_unified_notice(
@@ -80,11 +73,19 @@ def test_rule_1_4_check_script_and_outdated_deps_emit_unified_notice(
     _make_executable(
         bin_dir / "apm",
         """#!/usr/bin/env bash
-cat <<'OUT'
+if [ "${1:-}" = "outdated" ]; then
+  cat <<'OUT'
 | Package | Current | Latest | Status | Source |
 | --- | --- | --- | --- | --- |
 | demo-skill | v1.0.0 | v1.1.0 | outdated | git tags |
 OUT
+  exit 0
+fi
+if [ "${1:-}" = "deps" ] && [ "${2:-}" = "why" ]; then
+  printf '{"package":{"is_direct":true,"repo_url":"%s"},"paths":[]}\\n' "$3"
+  exit 0
+fi
+exit 1
 """,
     )
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
@@ -205,98 +206,3 @@ def test_rule_5_2_install_hooks_opencode_uses_unified_check_output_without_tsv(
     plugin_text = plugin.read_text(encoding="utf-8")
     assert "--format" not in plugin_text
     assert '"tsv"' not in plugin_text
-
-
-@pytest.mark.parametrize("_tag", ["[RULE-8.1]"])
-def test_rule_8_1_upgrade_updates_outdated_ref_and_runs_apm_update(
-    _tag: str, tmp_path: Path, invariants: InvariantRecorder
-) -> None:
-    # Given Проект, где apm outdated сообщает об одной устаревшей зависимости
-    project = tmp_path / "proj"
-    project.mkdir()
-    invariants.upgrade_projects.append(project)
-    (project / "apm.yml").write_text(
-        "name: demo\nversion: 0.1.0\ndependencies:\n  apm:\n"
-        "    - git: acme/skill-a\n      ref: v1.0.0\n"
-        "    - git: acme/skill-b\n      ref: v2.0.0\n",
-        encoding="utf-8",
-    )
-    marker = tmp_path / "apm_called"
-    bin_dir = tmp_path / "bin"
-    _make_executable(
-        bin_dir / "apm",
-        f"""#!/usr/bin/env bash
-if [ "${{1:-}}" = "outdated" ]; then
-  cat <<'OUT'
-| Package | Current | Latest | Status | Source |
-| --- | --- | --- | --- | --- |
-| acme/skill-a | v1.0.0 | v1.1.0 | outdated | git tags |
-OUT
-  exit 0
-fi
-if [ "${{1:-}}" = "update" ]; then touch '{marker}'; exit 0; fi
-exit 1
-""",
-    )
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
-
-    # When выполняется Обновление зависимостей
-    res = subprocess.run(
-        [str(UPGRADE_SCRIPT)],
-        cwd=project,
-        env=env,
-        text=True,
-        capture_output=True,
-    )
-
-    # Then ref устаревшей зависимости обновлён, apm update вызван
-    assert res.returncode == 0, res.stderr + res.stdout
-    assert "acme/skill-a: v1.0.0 → v1.1.0" in res.stdout
-    updated = (project / "apm.yml").read_text(encoding="utf-8")
-    assert "ref: v1.1.0" in updated
-    assert "ref: v2.0.0" in updated
-    assert marker.is_file()
-
-
-@pytest.mark.parametrize("_tag", ["[RULE-11.1]"])
-def test_rule_11_1_upgrade_returns_error_on_apm_failure_without_rollback(
-    _tag: str, tmp_path: Path, invariants: InvariantRecorder
-) -> None:
-    # Given Проект, где apm outdated сообщает об устаревшей зависимости, а apm update завершается ошибкой
-    project = tmp_path / "proj"
-    project.mkdir()
-    invariants.upgrade_projects.append(project)
-    (project / "apm.yml").write_text(
-        "name: demo\nversion: 0.1.0\ndependencies:\n  apm:\n    - git: acme/skill-a\n      ref: v1.0.0\n",
-        encoding="utf-8",
-    )
-    bin_dir = tmp_path / "bin"
-    _make_executable(
-        bin_dir / "apm",
-        """#!/usr/bin/env bash
-if [ "${1:-}" = "outdated" ]; then
-  cat <<'OUT'
-| Package | Current | Latest | Status | Source |
-| --- | --- | --- | --- | --- |
-| acme/skill-a | v1.0.0 | v9.9.9 | outdated | git tags |
-OUT
-  exit 0
-fi
-echo 'fatal: ref not found' >&2
-exit 1
-""",
-    )
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
-
-    # When выполняется Обновление зависимостей
-    res = subprocess.run(
-        [str(UPGRADE_SCRIPT)],
-        cwd=project,
-        env=env,
-        text=True,
-        capture_output=True,
-    )
-
-    # Then возвращается ненулевой код и ошибка, автоматический откат apm.yml не выполняется
-    assert res.returncode != 0
-    assert "v9.9.9" in (project / "apm.yml").read_text(encoding="utf-8")
