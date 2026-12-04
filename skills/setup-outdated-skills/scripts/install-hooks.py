@@ -6,6 +6,11 @@ Codex CLI. Claude Code, Gemini CLI, and GitHub Copilot read the hook that APM de
 from the `outdated-skills` package's `.apm/hooks/`, so this installer does not touch
 them.
 
+The scope is not guessed: it comes from where `apm` has the `outdated-skills`
+package installed (`apm deps list --all`), and the check script is located through
+`apm view`. Pass `--project` or `--global` only when the package is installed in both
+scopes.
+
 The installer only writes files and reports the plan: the adapters are exercised by the
 package's pytest suite, not by a post-install self-check.
 """
@@ -23,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 HOOK_NAME = "outdated-skills"
+PACKAGE = "xronos-i-am/outdated-skills"
 PLUGIN_MARKER = "managed by outdated-skills"
 TARGETS = ("agy", "opencode", "cursor", "codex")
 CHECK_PLACEHOLDER = "__OUTDATED_SKILLS_CHECK__"
@@ -47,32 +53,70 @@ def _xdg_data_home() -> Path:
     return Path(os.environ.get("XDG_DATA_HOME") or _home() / ".local" / "share")
 
 
-def _is_under(path: Path, root: Path) -> bool:
+def _install_command(scope: str) -> str:
+    """The apm command that installs the package in the given scope."""
+    return f"apm install -g {PACKAGE}" if scope == "global" else f"apm install {PACKAGE}"
+
+
+def detect_installed_packages(project_dir: Path) -> dict[str, str]:
+    """Return the scopes that have outdated-skills installed, via `apm deps list --all`."""
     try:
-        path.resolve().relative_to(root.resolve())
-        return True
-    except ValueError:
-        return False
+        res = subprocess.run(
+            ["apm", "deps", "list", "--all"],
+            cwd=project_dir,
+            env={**os.environ, "COLUMNS": "250"},
+            text=True,
+            capture_output=True,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            f"apm not found; install APM, then '{_install_command('project')}' (project) "
+            f"or '{_install_command('global')}' (global)"
+        ) from exc
+    if res.returncode != 0:
+        detail = res.stderr.strip() or res.stdout.strip()
+        raise RuntimeError(f"'apm deps list --all' failed: {detail}")
+
+    found: dict[str, str] = {}
+    section: str | None = None
+    for line in res.stdout.splitlines():
+        if "APM Dependencies (Project)" in line:
+            section = "project"
+            continue
+        if "APM Dependencies (Global)" in line:
+            section = "global"
+            continue
+        stripped = line.lstrip()
+        if section is None or not stripped.startswith(("|", "│", "┃")):
+            continue
+        cols = stripped.replace("│", "|").replace("┃", "|").split("|")
+        if len(cols) < 3:
+            continue
+        pkg = cols[1].strip()
+        if not pkg or pkg == "Package" or set(pkg) <= set("-+="):
+            continue
+        if pkg == "outdated-skills" or pkg.endswith("/outdated-skills"):
+            found[section] = pkg
+    return found
 
 
-def default_scope() -> str:
-    """A skill installed under a user-level skills directory writes user-level hooks."""
-    here = Path(__file__).resolve()
-    roots = [
-        _home() / ".claude",
-        _home() / ".agents",
-        _home() / ".opencode",
-        _home() / ".gemini",
-        _home() / ".cursor",
-        _home() / ".codex",
-        _xdg_config_home() / "opencode",
-    ]
-    if os.environ.get("CLAUDE_CONFIG_DIR"):
-        roots.append(Path(os.environ["CLAUDE_CONFIG_DIR"]))
-    for root in roots:
-        if _is_under(here, root):
-            return "global"
-    return "project"
+def resolve_scope_and_package(found: dict[str, str], requested_scope: str | None) -> tuple[str, str]:
+    """Pick the scope that matches the package's apm installation."""
+    if requested_scope is not None:
+        if requested_scope in found:
+            return requested_scope, found[requested_scope]
+        raise RuntimeError(
+            f"outdated-skills is not installed in the {requested_scope} scope; "
+            f"run '{_install_command(requested_scope)}'"
+        )
+    if len(found) == 1:
+        return next(iter(found.items()))
+    if not found:
+        raise RuntimeError(
+            f"outdated-skills is not installed via apm; run '{_install_command('project')}' "
+            f"(project) or '{_install_command('global')}' (global)"
+        )
+    raise RuntimeError("outdated-skills is installed in both project and global scopes; pass --project or --global explicitly")
 
 
 def detect_targets() -> list[str]:
@@ -89,20 +133,38 @@ def detect_targets() -> list[str]:
     return found
 
 
-def find_check_script(project_dir: Path, scope: str) -> Path | None:
-    """Resolve check-outdated.sh from the predictable package paths."""
-    candidates = [
-        project_dir / ".apm" / "hooks" / "check-outdated.sh",
-        project_dir / "apm_modules" / "xronos-i-am" / "outdated-skills" / ".apm" / "hooks" / "check-outdated.sh",
-    ]
+def find_check_script_via_apm(project_dir: Path, scope: str, package_name: str) -> Path:
+    """Resolve check-outdated.sh from the install path that `apm view` reports."""
+    command = ["apm", "view", package_name]
     if scope == "global":
-        here = Path(__file__).resolve()
-        if len(here.parents) >= 4:
-            candidates.append(here.parents[3] / ".apm" / "hooks" / "check-outdated.sh")
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    return None
+        command.append("-g")
+    try:
+        res = subprocess.run(command, cwd=project_dir, text=True, capture_output=True)
+    except FileNotFoundError as exc:
+        raise RuntimeError("apm not found; install APM to locate the outdated-skills package") from exc
+    if res.returncode != 0:
+        detail = res.stderr.strip() or res.stdout.strip()
+        raise RuntimeError(f"'apm view {package_name}' failed: {detail}")
+
+    lines = [line.strip().strip("|│┃").strip() for line in res.stdout.splitlines()]
+    raw_path = ""
+    collecting = False
+    for line in lines:
+        if not collecting:
+            if line.startswith("Install Path:"):
+                raw_path = line[len("Install Path:") :].strip()
+                collecting = True
+            continue
+        if not line or ":" in line:
+            break
+        raw_path += line
+    if not raw_path:
+        raise RuntimeError(f"'apm view {package_name}' did not report an Install Path")
+
+    check_script = Path(raw_path).expanduser() / ".apm" / "hooks" / "check-outdated.sh"
+    if not check_script.is_file():
+        raise RuntimeError(f"check-outdated.sh not found at {check_script}")
+    return check_script
 
 
 def project_root(path: Path) -> Path:
@@ -504,13 +566,13 @@ def main(argv: list[str] | None = None) -> int:
         "--global",
         dest="global_scope",
         action="store_true",
-        help="Install for the current user (~/.gemini, ~/.config/opencode, ~/.cursor, ~/.codex)",
+        help="Install for the current user (~/.gemini, ~/.config/opencode, ~/.cursor, ~/.codex); requires apm install -g",
     )
     scope_group.add_argument(
         "--project",
         dest="project_scope",
         action="store_true",
-        help="Install into the project (.agents/hooks.json, .opencode/plugins, .cursor/hooks.json, .codex/hooks.json)",
+        help="Install into the project (.agents/hooks.json, .opencode/plugins, .cursor/hooks.json, .codex/hooks.json); requires apm install",
     )
     parser.add_argument("-d", "--dir", default=".", help="Project directory (default: .)")
     parser.add_argument("--dry-run", action="store_true", help="Show the plan without writing files")
@@ -519,23 +581,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     project_dir = Path(args.dir).expanduser().resolve()
-    scope = "global" if args.global_scope else "project" if args.project_scope else default_scope()
-    if scope == "project":
-        project_dir = project_root(project_dir)
+    requested_scope = "global" if args.global_scope else "project" if args.project_scope else None
+    project_dir = project_root(project_dir)
     try:
         targets = normalize_targets(args.target)
     except ValueError as exc:
-        return _emit_start_error(2, project_dir, scope, str(exc), args.format)
+        return _emit_start_error(2, project_dir, requested_scope or "unknown", str(exc), args.format)
 
-    check_source = find_check_script(project_dir, scope)
-    if check_source is None:
-        return _emit_start_error(
-            1,
-            project_dir,
-            scope,
-            "check-outdated.sh not found; add xronos-i-am/outdated-skills as a project dependency and run apm install",
-            args.format,
-        )
+    try:
+        found = detect_installed_packages(project_dir)
+        scope, package_name = resolve_scope_and_package(found, requested_scope)
+        check_source = find_check_script_via_apm(project_dir, scope, package_name)
+    except RuntimeError as exc:
+        return _emit_start_error(1, project_dir, requested_scope or "unknown", str(exc), args.format)
 
     rows: list[dict[str, Any]] = []
     for target in targets:

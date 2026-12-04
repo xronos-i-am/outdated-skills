@@ -8,6 +8,10 @@ English version: [README.md](README.md)
 
 ## Установка
 
+Выберите один режим и используйте его и для пакета, и для его хуков: пакет в проекте получает проектные хуки, глобальный пакет — глобальные.
+
+### В проект (для репозитория или команды)
+
 1. Установите пакет:
 
    ```bash
@@ -16,7 +20,17 @@ English version: [README.md](README.md)
    apm install --dev xronos-i-am/outdated-skills
    ```
 
-2. Запустите скилл `setup-outdated-skills` — он поможет выбрать нужные харнесы (Claude Code, Gemini CLI, Codex CLI, GitHub Copilot, Antigravity CLI, `opencode`, Cursor) и режим установки (проектный или глобальный).
+2. Запустите скилл `setup-outdated-skills` — он поставит проектные хуки для выбранных харнесов (Claude Code, Gemini CLI, Codex CLI, GitHub Copilot, Antigravity CLI, `opencode`, Cursor).
+
+### Глобально (для всех проектов на машине)
+
+1. Установите пакет глобально:
+
+   ```bash
+   apm install -g xronos-i-am/outdated-skills
+   ```
+
+2. Запустите скилл `setup-outdated-skills` — он поставит глобальные хуки для выбранных харнесов.
 
 ## Как работает?
 

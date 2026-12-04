@@ -4,6 +4,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+from _fake_apm import PACKAGE, seed_fake_apm
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILL_SCRIPTS = REPO_ROOT / "skills" / "setup-outdated-skills" / "scripts"
 AGY_HOOK = SKILL_SCRIPTS / "agy-hook.py"
@@ -174,6 +176,8 @@ def test_install_hooks_uses_the_repository_root_from_a_subdirectory(tmp_path: Pa
     check = repo / "apm_modules" / "xronos-i-am" / "outdated-skills" / ".apm" / "hooks" / "check-outdated.sh"
     check.parent.mkdir(parents=True)
     check.write_text(CHECK_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    bin_dir = seed_fake_apm(tmp_path, project_pkg=(PACKAGE, repo / "apm_modules" / PACKAGE))
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
 
     res = subprocess.run(
         [
@@ -187,6 +191,7 @@ def test_install_hooks_uses_the_repository_root_from_a_subdirectory(tmp_path: Pa
             "--format",
             "json",
         ],
+        env=env,
         text=True,
         capture_output=True,
     )

@@ -8,6 +8,10 @@ The `outdated-skills` package notifies your agent harness about outdated [APM](h
 
 ## Install
 
+Choose one scope and use it for both the package and its hooks: a project package gets project hooks, a global package gets global hooks.
+
+### In a project (for a repository or team)
+
 1. Install the package:
 
    ```bash
@@ -16,7 +20,17 @@ The `outdated-skills` package notifies your agent harness about outdated [APM](h
    apm install --dev xronos-i-am/outdated-skills
    ```
 
-2. Run the `setup-outdated-skills` skill — it helps choose the harnesses (Claude Code, Gemini CLI, Codex CLI, GitHub Copilot, Antigravity CLI, `opencode`, Cursor) and scope (project or global).
+2. Run the `setup-outdated-skills` skill — it installs project hooks for the harnesses you choose (Claude Code, Gemini CLI, Codex CLI, GitHub Copilot, Antigravity CLI, `opencode`, Cursor).
+
+### Globally (for every project on the machine)
+
+1. Install the package globally:
+
+   ```bash
+   apm install -g xronos-i-am/outdated-skills
+   ```
+
+2. Run the `setup-outdated-skills` skill — it installs global hooks for the harnesses you choose.
 
 ## How it works
 

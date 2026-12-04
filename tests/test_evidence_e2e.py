@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 
+from _fake_apm import PACKAGE, seed_fake_apm
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CHECK_SCRIPT = REPO_ROOT / ".apm" / "hooks" / "check-outdated.sh"
 OUTDATED_DEPS_HOOK = REPO_ROOT / ".apm" / "hooks" / "outdated-deps.sh"
@@ -121,9 +123,12 @@ def test_rule_5_1_install_hooks_configures_agy_cursor_codex_and_copies_shared_ad
     # Given Харнессы agy, cursor и codex в области проекта с существующим чужим хуком
     project = tmp_path / "proj"
     (project / ".agents").mkdir(parents=True)
-    pkg_check = project / "apm_modules" / "xronos-i-am" / "outdated-skills" / ".apm" / "hooks" / "check-outdated.sh"
+    package_dir = project / "apm_modules" / "xronos-i-am" / "outdated-skills"
+    pkg_check = package_dir / ".apm" / "hooks" / "check-outdated.sh"
     pkg_check.parent.mkdir(parents=True)
     pkg_check.write_text(CHECK_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    bin_dir = seed_fake_apm(tmp_path, project_pkg=(PACKAGE, package_dir))
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
     agy_hooks = project / ".agents" / "hooks.json"
     agy_hooks.write_text(
         json.dumps({"hooks": {"SessionStart": [{"command": "echo foreign-hook"}]}}),
@@ -144,6 +149,7 @@ def test_rule_5_1_install_hooks_configures_agy_cursor_codex_and_copies_shared_ad
             "--format",
             "json",
         ],
+        env=env,
         text=True,
         capture_output=True,
     )
@@ -163,11 +169,17 @@ def test_rule_5_2_install_hooks_opencode_uses_unified_check_output_without_tsv(
     # Given Харнесс opencode в области пользователя
     home = tmp_path / "home"
     home.mkdir()
+    package_dir = home / ".apm" / "apm_modules" / "xronos-i-am" / "outdated-skills"
+    pkg_check = package_dir / ".apm" / "hooks" / "check-outdated.sh"
+    pkg_check.parent.mkdir(parents=True)
+    pkg_check.write_text(CHECK_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    bin_dir = seed_fake_apm(tmp_path, global_pkg=(PACKAGE, package_dir))
     env = {
         **os.environ,
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
     }
 
     # When выполняется установка хука для opencode
