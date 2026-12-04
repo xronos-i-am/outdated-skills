@@ -12,11 +12,9 @@ English version: [README.md](README.md)
 
 ### В проект (для репозитория или команды)
 
-1. Установите пакет:
+1. Установите пакет как dev-зависимость:
 
    ```bash
-   apm install xronos-i-am/outdated-skills
-   # Для репозиториев скиллов и пакетов, распространяемых как зависимости:
    apm install --dev xronos-i-am/outdated-skills
    ```
 

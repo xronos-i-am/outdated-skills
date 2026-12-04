@@ -124,9 +124,9 @@ Input arrives as JSON on stdin (`workspace_roots` and `cwd`). Output must be JSO
 
 Input arrives as JSON on stdin (`cwd`). Output is `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "..."}}` when there is a notice, or `{}` when nothing is outdated. Existing `SessionStart` groups are preserved. When `codex` is listed in `apm.yml` `targets`, APM can also deploy `.apm/hooks/` automatically into `.codex/hooks.json`.
 
-## Claude Code, Gemini CLI, and GitHub Copilot
+## APM-deployed hook (`.apm/hooks/outdated-deps.sh`)
 
-`outdated-skills` ships the hook in `.apm/hooks/`, so APM deploys it as a `SessionStart` hook as soon as the package is a project dependency:
+`outdated-skills` ships a `SessionStart` hook in `.apm/hooks/`, so APM deploys it automatically for every target listed in `apm.yml` (`claude`, `antigravity`, `codex`, `cursor`, `gemini`, `copilot`):
 
 ```json
 {
@@ -141,9 +141,13 @@ Input arrives as JSON on stdin (`cwd`). Output is `{"hookSpecificOutput": {"hook
 }
 ```
 
-Claude Code sets `CLAUDE_PROJECT_DIR`: when both `CLAUDE_PROJECT_DIR` and `jq` are available, the hook returns the agent text as `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "…"}}`. Without `CLAUDE_PROJECT_DIR` (Gemini CLI, GitHub Copilot) or without `jq`, the same hook prints the notice as plain text without the agent preamble (`plain-text` delivery).
+`outdated-deps.sh` detects the harness from the documented `stdin` JSON payload (`workspacePaths`/`hookEventName` for `agy`, `workspace_roots`/`sessionStart` for Cursor, `hook_event_name == "SessionStart"` or `CLAUDE_PROJECT_DIR` for Claude Code and Codex) and emits the matching JSON envelope (`injectSteps`, `additional_context`, `hookSpecificOutput`), falling back to plain text (`--plain`) for Gemini CLI, GitHub Copilot, and manual runs.
 
-APM deploys the files to `.claude/hooks/outdated-skills/`, `.gemini/hooks/outdated-skills/`, or `.github/hooks/` depending on active targets. The hooks installer does not manage these harnesses; user-level installation is left to `apm install -g`.
+When `install-hooks.py` runs in project scope, it queries `apm targets --json --all`:
+- Active `antigravity` (`agy`), `codex`, and `cursor` targets are reported as `managed_by_apm`, skipped, and any leftover native duplicate is removed; inactive ones are not auto-selected.
+- If a leftover native `outdated-skills` entry still exists in `./hooks.json` alongside APM's entry for `agy`, `outdated-deps.sh` yields (`{}`) to avoid duplicate notices.
+
+The hooks installer does not manage Claude Code, Gemini CLI, or GitHub Copilot; user-level installation for them is left to `apm install -g`.
 
 ## Manual check
 

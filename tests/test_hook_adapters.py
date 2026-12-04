@@ -310,3 +310,68 @@ def test_codex_hook_wraps_outdated_notice_into_hook_specific_output(tmp_path: Pa
     payload = json.loads(res.stdout)
     assert payload["hookSpecificOutput"]["hookEventName"] == "SessionStart"
     assert payload["hookSpecificOutput"]["additionalContext"] == notice
+
+
+def test_outdated_deps_emits_harness_json_from_stdin_regardless_of_script_path(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+    notice = "Start your first reply...\n\n❗ outdated-skills: newer versions are available"
+    check_body = f"#!/usr/bin/env bash\nprintf '%s\\n' '{notice}'\n"
+
+    # Script lives in an arbitrary directory with no harness name in its path.
+    custom_dir = tmp_path / "custom-location"
+    _make_executable(custom_dir / "check-outdated.sh", check_body)
+    _make_executable(custom_dir / "outdated-deps.sh", OUTDATED_DEPS.read_text(encoding="utf-8"))
+    script = custom_dir / "outdated-deps.sh"
+
+    # Claude Code / Codex CLI: hook_event_name == "SessionStart"
+    codex_res = subprocess.run(
+        ["bash", str(script)],
+        input=json.dumps({"hook_event_name": "SessionStart", "cwd": str(project)}),
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+    )
+    assert codex_res.returncode == 0, codex_res.stderr
+    codex_payload = json.loads(codex_res.stdout)
+    assert codex_payload["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    assert codex_payload["hookSpecificOutput"]["additionalContext"] == notice
+
+    # Cursor: workspace_roots
+    cursor_res = subprocess.run(
+        ["bash", str(script)],
+        input=json.dumps({"workspace_roots": [str(project)]}),
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+    )
+    assert cursor_res.returncode == 0, cursor_res.stderr
+    assert json.loads(cursor_res.stdout)["additional_context"] == notice
+
+    # Antigravity: workspacePaths / hookEventName (camelCase)
+    agy_res = subprocess.run(
+        ["bash", str(script)],
+        input=json.dumps({"hookEventName": "SessionStart", "workspacePaths": [str(project)]}),
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+    )
+    assert agy_res.returncode == 0, agy_res.stderr
+    assert json.loads(agy_res.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"] == notice
+
+    # When ./hooks.json in the hook's starting cwd defines an enabled native `outdated-skills` key, outdated-deps.sh yields {}.
+    agy_cfg_dir = tmp_path / "anywhere-hooks-dir"
+    agy_cfg_dir.mkdir()
+    (agy_cfg_dir / "hooks.json").write_text(
+        json.dumps({"outdated-skills": {"SessionStart": [{"type": "command", "command": "python3 agy-hook.py"}]}}),
+        encoding="utf-8",
+    )
+    yield_res = subprocess.run(
+        ["bash", str(script)],
+        input=json.dumps({"hookEventName": "SessionStart", "workspacePaths": [str(project)]}),
+        cwd=agy_cfg_dir,
+        text=True,
+        capture_output=True,
+    )
+    assert yield_res.returncode == 0, yield_res.stderr
+    assert json.loads(yield_res.stdout) == {}

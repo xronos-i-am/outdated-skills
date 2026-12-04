@@ -5,43 +5,33 @@ description: "Installs and repairs session-start hooks that notify about outdate
 
 # Setup Outdated Skills
 
-Install session-start hooks that notify about outdated `apm.yml` dependencies. The installer configures `agy`, `opencode`, `cursor`, and `codex` (project or user scope). Claude Code, Gemini CLI, and GitHub Copilot receive their hook from `.apm/hooks/` automatically via `apm install` and do not need the installer.
+APM deploys project hooks automatically where supported, while the installer configures native adapters where APM did not deploy a working hook.
 
 ## Rules
 
-- The hook scope must match how the package itself is installed through `apm`: a project package (`apm install`) gets project hooks, a global package (`apm install -g`) gets global hooks. The installer reads this from `apm`; never switch the hook scope to work around a package installed in the other scope.
-- Install only for the harnesses the user actually uses.
-- Ask for confirmation before writing user-level (`--global`) configs, since they affect every project on the machine.
-- Never pass `--force` without explicit user approval: the installer refuses to overwrite foreign plugins or malformed `hooks.json` by default.
+- Diagnose hook state and build the install plan only by running `python3 <skill dir>/scripts/install-hooks.py --dry-run`, instead of inspecting harness config files, `apm` internals, or running `check-outdated.sh`: it already prints the full hook state and install plan.
+- Match the hook scope to how `apm` installed `outdated-skills`: when the requested scope is missing, install the package there (`apm install --dev xronos-i-am/outdated-skills` or `apm install -g xronos-i-am/outdated-skills`) instead of switching hook scope.
+- Ask for confirmation before writing user-level configs (whenever dry-run reports `Scope: global` or when passing `--global`), because they apply to every project on the machine.
+- Keep existing foreign plugins and malformed `hooks.json` files untouched unless the user explicitly approves `--force`.
 
 ## Workflow
 
-### 1. Plan
-
-Run a dry run from the project root. It asks `apm` where `outdated-skills` is installed and prints the matching scope, targets, and files to write:
+- [ ] Run the dry-run planner from the project root and read its `Scope`, target statuses, `APM targets`, and `Next step`:
 
 ```bash
 python3 <skill dir>/scripts/install-hooks.py --dry-run
 ```
 
-If the package is installed in only one scope, keep that scope: the installer writes there without a scope flag. If it is installed both in the project and globally, the dry run reports that — ask the user to choose `--project` or `--global` and pass the chosen flag.
-
-Confirm the target harnesses (`--target agy,opencode,cursor,codex`) with the user.
-
-### 2. Install
+- [ ] When the dry run reports that the package is installed in both project and global scopes, ask the user to choose `--project` or `--global`, rerun the dry run with that flag, and pass the same flag in the install step; when it is installed in only one scope, omit the scope flag.
+- [ ] When the dry run reports `nothing to install`, report the configured hooks to the user and stop.
+- [ ] Ask the user which harnesses they actually use from the dry-run `Next step` list, then run the installer until it exits 0 without `## Problems`:
 
 ```bash
-python3 <skill dir>/scripts/install-hooks.py --target <targets>
-# Only when the package is installed in both scopes — pass the flag the user chose:
-python3 <skill dir>/scripts/install-hooks.py --project --target <targets>
-# or
-python3 <skill dir>/scripts/install-hooks.py --global --target <targets>
+python3 <skill dir>/scripts/install-hooks.py --target <targets> [--project | --global]
 ```
 
-If the installer reports that the package is not installed in the requested scope, install it there (`apm install xronos-i-am/outdated-skills` or `apm install -g xronos-i-am/outdated-skills`) instead of switching the hook scope.
+- [ ] After a clean install, tell the user to start a new session so the harness loads the new hook.
 
-Tell the user to start a new session so the harness loads the new hook.
+## Troubleshooting
 
-### 3. Troubleshooting
-
-If a hook does not fire, check [references/hook-contracts.md](references/hook-contracts.md) for exact harness contracts, config paths, and manual check commands.
+- Check [references/hook-contracts.md](references/hook-contracts.md) only when a hook fails to fire or when the user explicitly asks to debug a harness contract.

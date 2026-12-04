@@ -55,7 +55,7 @@ def _xdg_data_home() -> Path:
 
 def _install_command(scope: str) -> str:
     """The apm command that installs the package in the given scope."""
-    return f"apm install -g {PACKAGE}" if scope == "global" else f"apm install {PACKAGE}"
+    return f"apm install -g {PACKAGE}" if scope == "global" else f"apm install --dev {PACKAGE}"
 
 
 def detect_installed_packages(project_dir: Path) -> dict[str, str]:
@@ -263,6 +263,44 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+def detect_apm_targets(project_dir: Path) -> list[dict[str, Any]]:
+    """Return active APM targets for the project via `apm targets --json --all`."""
+    try:
+        res = subprocess.run(
+            ["apm", "targets", "--json", "--all"],
+            cwd=project_dir,
+            text=True,
+            capture_output=True,
+        )
+    except FileNotFoundError:
+        return []
+    if res.returncode != 0:
+        return []
+    try:
+        data = json.loads(res.stdout)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, list):
+        return []
+    active: list[dict[str, Any]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        if item.get("status") != "active" or item.get("meta_target") is True:
+            continue
+        name = item.get("target")
+        if not isinstance(name, str) or not name:
+            continue
+        active.append(
+            {
+                "target": name,
+                "source": item.get("source") or "",
+                "deploy_dir": item.get("deploy_dir") or "",
+            }
+        )
+    return active
+
+
 def install_agy(
     project_dir: Path,
     scope: str,
@@ -270,6 +308,7 @@ def install_agy(
     *,
     dry_run: bool,
     force: bool,
+    managed_by_apm: bool = False,
 ) -> dict[str, Any]:
     config = project_dir / ".agents" / "hooks.json" if scope == "project" else _home() / ".gemini" / "config" / "hooks.json"
     if scope == "project":
@@ -278,6 +317,29 @@ def install_agy(
         command = f"python3 {shlex.quote(str(runtime_dir() / 'agy-hook.py'))}"
     entry = {"SessionStart": [{"type": "command", "command": command, "timeout": 90}]}
     data = _read_json_object(config, label="hooks file", force=force)
+
+    if scope == "project" and managed_by_apm:
+        if HOOK_NAME in data and not dry_run:
+            del data[HOOK_NAME]
+            cleanup_legacy_project_adapters(project_dir, dry_run=dry_run)
+            _write_json(config, data)
+        return {
+            "target": "agy",
+            "scope": scope,
+            "status": "managed_by_apm",
+            "action": "managed_by_apm",
+            "files": [str(config)],
+            "hook_file": str(config),
+            "detail": "covered by APM target 'antigravity'",
+        }
+
+    if data.get(HOOK_NAME) == entry:
+        action = "up_to_date"
+    elif HOOK_NAME in data:
+        action = "update"
+    else:
+        action = "install"
+
     data[HOOK_NAME] = entry
 
     files = copy_runtime(check_script, dry_run, adapters=("agy-hook.py",)) if scope == "global" else []
@@ -291,6 +353,7 @@ def install_agy(
         "target": "agy",
         "scope": scope,
         "status": "dry_run" if dry_run else "installed",
+        "action": action,
         "files": files,
         "command": command,
         "hook_file": str(config),
@@ -314,12 +377,14 @@ def install_opencode(
 
     template = (Path(__file__).resolve().parent / "opencode-plugin.ts").read_text(encoding="utf-8")
     content = template.replace(CHECK_PLACEHOLDER, json.dumps(check_path))
+    action = "install"
     if plugin.is_file():
         old = plugin.read_text(encoding="utf-8")
         if PLUGIN_MARKER not in old and not force:
             raise RuntimeError(
                 f"{plugin} already exists and was not created by outdated-skills; remove it or rerun with --force"
             )
+        action = "up_to_date" if old == content else "update"
 
     files = copy_runtime(check_script, dry_run) if scope == "global" else []
     files.append(str(plugin))
@@ -333,6 +398,7 @@ def install_opencode(
         "target": "opencode",
         "scope": scope,
         "status": "dry_run" if dry_run else "installed",
+        "action": action,
         "files": files,
         "plugin": str(plugin),
         "check_script": check_path,
@@ -346,6 +412,7 @@ def install_cursor(
     *,
     dry_run: bool,
     force: bool,
+    managed_by_apm: bool = False,
 ) -> dict[str, Any]:
     config = project_dir / ".cursor" / "hooks.json" if scope == "project" else _home() / ".cursor" / "hooks.json"
     if scope == "project":
@@ -353,6 +420,30 @@ def install_cursor(
     else:
         command = f"python3 {shlex.quote(str(runtime_dir() / 'cursor-hook.py'))}"
     data = _read_json_object(config, label="Cursor hooks file", force=force)
+
+    if scope == "project" and managed_by_apm:
+        hooks_obj = data.get("hooks")
+        if isinstance(hooks_obj, dict) and isinstance(hooks_obj.get("sessionStart"), list):
+            before = hooks_obj["sessionStart"]
+            cleaned = [
+                item
+                for item in before
+                if not (isinstance(item, dict) and "cursor-hook.py" in str(item.get("command", "")))
+            ]
+            if len(cleaned) != len(before) and not dry_run:
+                hooks_obj["sessionStart"] = cleaned
+                cleanup_legacy_project_adapters(project_dir, dry_run=dry_run)
+                _write_json(config, data)
+        return {
+            "target": "cursor",
+            "scope": scope,
+            "status": "managed_by_apm",
+            "action": "managed_by_apm",
+            "files": [str(config)],
+            "hook_file": str(config),
+            "detail": "covered by APM target 'cursor'",
+        }
+
     data.setdefault("version", 1)
     hooks = data.get("hooks")
     if hooks is None:
@@ -374,9 +465,11 @@ def install_cursor(
         hooks["sessionStart"] = entries
 
     new_entry = {"command": command}
+    action = "install"
     replaced = False
     for idx, item in enumerate(entries):
         if isinstance(item, dict) and "cursor-hook.py" in str(item.get("command", "")):
+            action = "up_to_date" if item == new_entry else "update"
             entries[idx] = new_entry
             replaced = True
             break
@@ -394,6 +487,7 @@ def install_cursor(
         "target": "cursor",
         "scope": scope,
         "status": "dry_run" if dry_run else "installed",
+        "action": action,
         "files": files,
         "command": command,
         "hook_file": str(config),
@@ -416,6 +510,7 @@ def install_codex(
     *,
     dry_run: bool,
     force: bool,
+    managed_by_apm: bool = False,
 ) -> dict[str, Any]:
     config = project_dir / ".codex" / "hooks.json" if scope == "project" else _home() / ".codex" / "hooks.json"
     if scope == "project":
@@ -423,6 +518,26 @@ def install_codex(
     else:
         command = f"python3 {shlex.quote(str(runtime_dir() / 'codex-hook.py'))}"
     data = _read_json_object(config, label="Codex hooks file", force=force)
+
+    if scope == "project" and managed_by_apm:
+        hooks_obj = data.get("hooks")
+        if isinstance(hooks_obj, dict) and isinstance(hooks_obj.get("SessionStart"), list):
+            before = hooks_obj["SessionStart"]
+            cleaned = [group for group in before if not _codex_group_is_managed(group)]
+            if len(cleaned) != len(before) and not dry_run:
+                hooks_obj["SessionStart"] = cleaned
+                cleanup_legacy_project_adapters(project_dir, dry_run=dry_run)
+                _write_json(config, data)
+        return {
+            "target": "codex",
+            "scope": scope,
+            "status": "managed_by_apm",
+            "action": "managed_by_apm",
+            "files": [str(config)],
+            "hook_file": str(config),
+            "detail": "covered by APM target 'codex'",
+        }
+
     hooks = data.get("hooks")
     if hooks is None:
         hooks = {}
@@ -446,9 +561,11 @@ def install_codex(
         "matcher": "startup|clear",
         "hooks": [{"type": "command", "command": command, "timeout": 90}],
     }
+    action = "install"
     replaced = False
     for idx, group in enumerate(entries):
         if _codex_group_is_managed(group):
+            action = "up_to_date" if group == new_group else "update"
             entries[idx] = new_group
             replaced = True
             break
@@ -466,6 +583,7 @@ def install_codex(
         "target": "codex",
         "scope": scope,
         "status": "dry_run" if dry_run else "installed",
+        "action": action,
         "files": files,
         "command": command,
         "hook_file": str(config),
@@ -491,7 +609,19 @@ def render_text(result: dict[str, Any]) -> str:
     lines.extend(["", "| Target | Status | Files |", "| --- | --- | --- |"])
     for row in result.get("targets", []):
         files = ", ".join(f"`{f}`" for f in row.get("files", [])) or "—"
-        lines.append(f"| {row['target']} | {row['status']} | {files} |")
+        status_label = row["status"]
+        if status_label == "dry_run" and row.get("action"):
+            status_label = f"dry_run ({row['action']})"
+        if row.get("detail"):
+            status_label = f"{status_label}: {row['detail']}"
+        lines.append(f"| {row['target']} | {status_label} | {files} |")
+    apm_targets = result.get("apm_targets") or []
+    if apm_targets:
+        lines.extend(["", "## APM targets", ""])
+        for item in apm_targets:
+            source = f" ({item['source']})" if item.get("source") else ""
+            deploy_dir = f" `{item['deploy_dir']}`" if item.get("deploy_dir") else ""
+            lines.append(f"- **{item['target']}**{source}:{deploy_dir}")
     errors = [row for row in result.get("targets", []) if row.get("error")]
     if errors:
         lines.extend(["", "## Problems", ""])
@@ -501,7 +631,24 @@ def render_text(result: dict[str, Any]) -> str:
     if notes:
         lines.extend(["", "## Notes", ""])
         lines.extend(f"- {note}" for note in notes)
-    if any(row["status"] == "installed" for row in result.get("targets", [])):
+    if result.get("dry_run"):
+        actionable = [
+            row["target"]
+            for row in result.get("targets", [])
+            if row.get("status") == "dry_run" and row.get("action") in ("install", "update")
+        ]
+        if actionable:
+            scope_hint = f" --{result['requested_scope']}" if result.get("requested_scope") else ""
+            lines.extend(
+                [
+                    "",
+                    f"**Next step**: confirm which targets to install (`{','.join(actionable)}`), "
+                    f"then run `install-hooks.py{scope_hint} --target <chosen>`.",
+                ]
+            )
+        elif not errors:
+            lines.extend(["", "**Next step**: nothing to install — every detected harness is already configured."])
+    elif any(row["status"] == "installed" for row in result.get("targets", [])):
         lines.extend(
             [
                 "",
@@ -595,15 +742,44 @@ def main(argv: list[str] | None = None) -> int:
     except RuntimeError as exc:
         return _emit_start_error(1, project_dir, requested_scope or "unknown", str(exc), args.format)
 
+    apm_targets = detect_apm_targets(project_dir) if scope == "project" else []
+    active_apm_names = {item["target"] for item in apm_targets}
+
+    if not args.target and scope == "project" and active_apm_names:
+        # In project scope, rely on APM targets for agy, codex, and cursor instead of probing the host.
+        apm_name_for = {"agy": "antigravity", "codex": "codex", "cursor": "cursor"}
+        targets = [t for t in targets if t not in apm_name_for or apm_name_for[t] in active_apm_names]
+
     rows: list[dict[str, Any]] = []
     for target in targets:
         try:
             if target == "agy":
-                row = install_agy(project_dir, scope, check_source, dry_run=args.dry_run, force=args.force)
+                row = install_agy(
+                    project_dir,
+                    scope,
+                    check_source,
+                    dry_run=args.dry_run,
+                    force=args.force,
+                    managed_by_apm=("antigravity" in active_apm_names),
+                )
             elif target == "cursor":
-                row = install_cursor(project_dir, scope, check_source, dry_run=args.dry_run, force=args.force)
+                row = install_cursor(
+                    project_dir,
+                    scope,
+                    check_source,
+                    dry_run=args.dry_run,
+                    force=args.force,
+                    managed_by_apm=("cursor" in active_apm_names),
+                )
             elif target == "codex":
-                row = install_codex(project_dir, scope, check_source, dry_run=args.dry_run, force=args.force)
+                row = install_codex(
+                    project_dir,
+                    scope,
+                    check_source,
+                    dry_run=args.dry_run,
+                    force=args.force,
+                    managed_by_apm=("codex" in active_apm_names),
+                )
             else:
                 row = install_opencode(project_dir, scope, check_source, dry_run=args.dry_run, force=args.force)
         except Exception as exc:  # noqa: BLE001 - one broken target must not stop the others
@@ -614,15 +790,18 @@ def main(argv: list[str] | None = None) -> int:
     notes: list[str] = []
     if scope == "project":
         notes.append("agy, cursor, and codex resolve the repository root with git so the hook works from subdirectories.")
-        notes.append("Claude Code, Gemini CLI, and GitHub Copilot get their hook from .apm/hooks when outdated-skills is an APM dependency.")
+        notes.append("Harnesses already covered by active APM targets are reported as managed_by_apm and skipped.")
     else:
         notes.append("Global install applies to every project on this machine; rerun it after upgrading the skill.")
 
     result = {
         "scope": scope,
+        "requested_scope": requested_scope,
+        "dry_run": args.dry_run,
         "project_dir": str(project_dir),
         "check_script": str(check_source) if check_source else None,
         "targets": rows,
+        "apm_targets": apm_targets,
         "notes": notes,
     }
     emit_output(result, args.format)

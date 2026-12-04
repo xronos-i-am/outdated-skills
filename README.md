@@ -12,11 +12,9 @@ Choose one scope and use it for both the package and its hooks: a project packag
 
 ### In a project (for a repository or team)
 
-1. Install the package:
+1. Install the package as a dev dependency:
 
    ```bash
-   apm install xronos-i-am/outdated-skills
-   # For skill/package repos distributed as dependencies:
    apm install --dev xronos-i-am/outdated-skills
    ```
 

@@ -551,7 +551,7 @@ def test_install_hooks_rejects_project_flag_for_global_only_package(tmp_path: Pa
     assert res.returncode == 1
     error = json.loads(res.stdout)["error"]
     assert "not installed in the project scope" in error
-    assert "apm install xronos-i-am/outdated-skills" in error
+    assert "apm install --dev xronos-i-am/outdated-skills" in error
 
 
 def test_install_hooks_reports_when_package_is_not_installed(tmp_path: Path) -> None:
@@ -582,3 +582,104 @@ def test_install_hooks_reports_apm_view_failure(tmp_path: Path) -> None:
     res = _run_install_hooks(project, "--project", "--target", "agy", "--dry-run", "--format", "json")
     assert res.returncode == 1
     assert "'apm view xronos-i-am/outdated-skills' failed: broken" in json.loads(res.stdout)["error"]
+
+
+def test_install_hooks_skips_codex_and_removes_duplicate_when_managed_by_apm(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    package_dir = _seed_apm_package(project)
+    _seed_fake_apm(tmp_path, project_pkg=(PACKAGE, package_dir), active_targets=["claude", "codex"])
+
+    codex_hooks = project / ".codex" / "hooks.json"
+    codex_hooks.parent.mkdir(parents=True)
+    codex_hooks.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "SessionStart": [
+                        {
+                            "matcher": "startup|clear",
+                            "hooks": [{"type": "command", "command": ".codex/hooks/outdated-skills/outdated-deps.sh"}],
+                        },
+                        {
+                            "matcher": "startup|clear",
+                            "hooks": [{"type": "command", "command": "python3 old/codex-hook.py"}],
+                        },
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    dry = _run_install_hooks(project, "--target", "codex", "--dry-run", "--format", "json")
+    assert dry.returncode == 0, dry.stderr + dry.stdout
+    dry_payload = json.loads(dry.stdout)
+    assert _row(dry_payload, "codex")["status"] == "managed_by_apm"
+    assert {item["target"] for item in dry_payload["apm_targets"]} == {"claude", "codex"}
+    # dry-run does not modify the file
+    assert len(json.loads(codex_hooks.read_text(encoding="utf-8"))["hooks"]["SessionStart"]) == 2
+
+    installed = _run_install_hooks(project, "--target", "codex", "--format", "json")
+    assert installed.returncode == 0, installed.stderr + installed.stdout
+    assert _row(json.loads(installed.stdout), "codex")["status"] == "managed_by_apm"
+    groups = json.loads(codex_hooks.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+    assert len(groups) == 1
+    assert "outdated-deps.sh" in groups[0]["hooks"][0]["command"]
+
+
+def test_install_hooks_skips_agy_and_removes_duplicate_when_managed_by_apm(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    package_dir = _seed_apm_package(project)
+    _seed_fake_apm(tmp_path, project_pkg=(PACKAGE, package_dir), active_targets=["claude", "antigravity"])
+
+    agy_hooks = project / ".agents" / "hooks.json"
+    agy_hooks.parent.mkdir(parents=True)
+    agy_hooks.write_text(
+        json.dumps(
+            {
+                "apm": {
+                    "SessionStart": [
+                        {"type": "command", "command": "./hooks/outdated-skills/outdated-deps.sh"}
+                    ]
+                },
+                "outdated-skills": {
+                    "SessionStart": [{"type": "command", "command": "python3 old/agy-hook.py"}]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    dry = _run_install_hooks(project, "--target", "agy", "--dry-run", "--format", "json")
+    assert dry.returncode == 0, dry.stderr + dry.stdout
+    payload = json.loads(dry.stdout)
+    assert _row(payload, "agy")["status"] == "managed_by_apm"
+    assert any(item["target"] == "antigravity" for item in payload["apm_targets"])
+    # dry-run does not modify the file
+    assert "outdated-skills" in json.loads(agy_hooks.read_text(encoding="utf-8"))
+
+    installed = _run_install_hooks(project, "--target", "agy", "--format", "json")
+    assert installed.returncode == 0, installed.stderr + installed.stdout
+    assert _row(json.loads(installed.stdout), "agy")["status"] == "managed_by_apm"
+    data = json.loads(agy_hooks.read_text(encoding="utf-8"))
+    assert "apm" in data
+    assert "outdated-skills" not in data
+
+
+def test_install_hooks_dry_run_reports_up_to_date_and_next_step_in_text(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    package_dir = _seed_apm_package(project)
+    _seed_fake_apm(tmp_path, project_pkg=(PACKAGE, package_dir))
+
+    before = _run_install_hooks(project, "--target", "opencode", "--dry-run")
+    assert before.returncode == 0, before.stderr + before.stdout
+    assert "dry_run (install)" in before.stdout
+    assert "**Next step**: confirm which targets to install (`opencode`)" in before.stdout
+
+    install = _run_install_hooks(project, "--target", "opencode")
+    assert install.returncode == 0, install.stderr + install.stdout
+
+    after = _run_install_hooks(project, "--target", "opencode", "--dry-run")
+    assert after.returncode == 0, after.stderr + after.stdout
+    assert "dry_run (up_to_date)" in after.stdout
+    assert "**Next step**: nothing to install" in after.stdout

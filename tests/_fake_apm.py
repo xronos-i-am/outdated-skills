@@ -1,3 +1,4 @@
+import json
 import shlex
 from pathlib import Path
 
@@ -13,11 +14,12 @@ def seed_fake_apm(
     *,
     project_pkg: tuple[str, Path] | None = None,
     global_pkg: tuple[str, Path] | None = None,
+    active_targets: list[str] | None = None,
     wrap_install_path: bool = False,
     deps_error: str | None = None,
     view_error: str | None = None,
 ) -> Path:
-    """Write a fake `apm` that answers `deps list --all` and `view` like the real CLI."""
+    """Write a fake `apm` that answers `deps list --all`, `view`, and `targets --json --all`."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     apm = bin_dir / "apm"
@@ -56,7 +58,36 @@ printf '┃ %s ┃\n' "$rest"
         install_path_block = r"""printf '┃ Install Path: %s ┃\n' "$path"
 """
 
+    deploy_dirs = {
+        "claude": ".claude/",
+        "codex": ".codex/",
+        "cursor": ".cursor/",
+        "antigravity": ".agents/",
+        "gemini": ".gemini/",
+        "copilot": ".github/",
+        "opencode": ".opencode/",
+    }
+    targets_payload = json.dumps(
+        [
+            {
+                "target": name,
+                "status": "active",
+                "source": "apm.yml",
+                "deploy_dir": deploy_dirs.get(name, f".{name}/"),
+                "needs": None,
+                "meta_target": False,
+            }
+            for name in (active_targets or [])
+        ]
+    )
+
     script = f"""#!/bin/sh
+if [ "$1" = "targets" ]; then
+cat <<'TARGETS'
+{targets_payload}
+TARGETS
+exit 0
+fi
 if [ "$1" = "deps" ] && [ "$2" = "list" ] && [ "$3" = "--all" ]; then
 {deps_failure}cat <<'DEPS'
 {deps_all}
