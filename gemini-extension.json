@@ -1,5 +1,5 @@
 {
   "name": "outdated-skills",
-  "version": "2.4.2",
+  "version": "2.5.0",
   "description": "Alert about outdated apm.yml dependencies at session start and upgrade them with apm"
 }
